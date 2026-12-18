@@ -7,13 +7,14 @@ import {
   Play, Radio, RotateCcw, Share2, ShieldCheck, Trash2, VideoOff, X,
 } from 'lucide-react'
 import Classroom, { noAnswers, type LessonAnswers } from './Classroom'
+import LiveLab from './LiveLab'
 import TeacherStudio from './TeacherStudio'
 import PrivacyStudio from './PrivacyStudio'
 import AdminStudio from './AdminStudio'
 import LoginStudio, { defaultConsentPrefs, type ConsentPrefs } from './LoginStudio'
 import { defaults, roles, type Preferences, type Role } from './studio-ui'
 
-const views = ['Home', 'Companion', 'Classroom', 'Teacher', 'Privacy', 'Admin'] as const
+const views = ['Home', 'Companion', 'Classroom', 'Live Lab', 'Teacher', 'Privacy', 'Admin'] as const
 type View = typeof views[number] | 'Login'
 const spring = { type: 'spring', stiffness: 235, damping: 27 } as const
 const mono = 'font-mono text-xs font-medium tracking-[0.1em] uppercase'
@@ -436,7 +437,7 @@ export default function App() {
               <Companion active={active} deleted={deleted} setActive={setActive} restart={() => { setDeleted(false); setActive(true); setPoint(2) }} low={low} point={point} signal={signal} corrections={corrections} choose={setPoint} changeSignal={changeSignal} open={setModal} reviewed={reviewed} course={course} setCourse={setCourse} shared={shared} setShared={setShared} research={research} setResearch={setResearch} /> :
               view === 'Classroom' ? <Classroom broadcast={broadcast} preferences={preferences} retainedTime={retainedTime} saveTime={saveTime} retainedAnswers={retainedAnswers} saveAnswers={saveAnswers} lost={chapter => {
                 setPoint(chapter); setCorrections(values => ({ ...values, [chapter]: 1 })); setDeleted(false); setActive(true)
-              }} /> : view === 'Teacher' ? <TeacherStudio broadcast={broadcast} send={() => setBroadcast(value => value + 1)} openAdmin={() => go('Admin')} /> :
+              }} openLiveLab={() => go('Live Lab')} /> : view === 'Live Lab' ? <LiveLab /> : view === 'Teacher' ? <TeacherStudio broadcast={broadcast} send={() => setBroadcast(value => value + 1)} openAdmin={() => go('Admin')} /> :
                 view === 'Admin' ? <AdminStudio ended={endedSessions} onEndSession={name => setEndedSessions(prev => prev.includes(name) ? prev : [...prev, name])} /> :
                 <div className="space-y-7"><PrivacyStudio role={role} preferences={preferences} change={changePreferences} clear={clearAll} /><Charter /></div>}
           </motion.div>
