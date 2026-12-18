@@ -24,6 +24,7 @@ from app.schemas.api import (
     ChapterLostSummary,
     ClassDashboardResponse,
     CompassState,
+    ConceptJourneyPointOut,
     ConsentUpdateRequest,
     CourseMasteryOut,
     DeleteAllResponse,
@@ -36,14 +37,24 @@ from app.schemas.api import (
     PollOut,
     PollRespondRequest,
     RecapItemOut,
+    RevisitClipOut,
     SessionReceiptOut,
     SupportEntryOut,
 )
-from app.services.analytics_dsa import max_drop, moving_average
+from app.services.analytics_dsa import (
+    k_least_engaged,
+    longest_sustained,
+    max_drop,
+    merge_intervals,
+    moving_average,
+    window_max,
+)
 from app.services.engagement_engine import (
     E1_E5_BENCHMARKS,
     STORED_10S_FIELDS,
     get_engagement_scorer,
+    map_score_to_labels,
+    mode_to_effort_understanding,
 )
 
 DEFAULT_CHAPTER_TITLES: dict[int, str] = {
@@ -342,15 +353,93 @@ class AnalyticsRepository:
             teach_back_score=req.teach_back_score,
             depth_level=req.depth_level,
             evidence_quality=scored.evidence_quality,
+            recovered=req.recovered,
+            video_position_sec=req.video_position_sec,
             shared_record=False,
             student_correction=None,
             consented_support=req.consented_support,
             support_note=req.support_note,
         )
         self.db.add(window)
+
+        # Dynamically upsert a RecapItem when a student struggles in a chapter
+        if req.i_am_lost or scored.total_score < 0.55:
+            existing_recap = (
+                await self.db.execute(
+                    select(RecapItem.id).where(
+                        RecapItem.institution_id == institution_id,
+                        RecapItem.lecture_id == req.lecture_id,
+                        RecapItem.chapter_index == req.chapter_index,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing_recap is None:
+                lecture = await self.get_lecture(institution_id, req.lecture_id)
+                if lecture is not None:
+                    chapter_titles = parse_chapters_json(lecture.chapters_json)
+                    ch_title = (
+                        chapter_titles[req.chapter_index]
+                        if 0 <= req.chapter_index < len(chapter_titles)
+                        else f"Concept {req.chapter_index + 1}"
+                    )
+                    pos_sec = req.video_position_sec if req.video_position_sec is not None else req.chapter_index * 300
+                    ts_label = f"{pos_sec // 60:02d}:{pos_sec % 60:02d}"
+                    self.db.add(
+                        RecapItem(
+                            id=f"recap-{uuid4().hex[:8]}",
+                            institution_id=institution_id,
+                            lecture_id=req.lecture_id,
+                            course_id=lecture.course_id,
+                            chapter_index=req.chapter_index,
+                            timestamp_label=ts_label,
+                            title=ch_title,
+                            note=f"Revisit {ch_title}: break the condition down into what is known vs. what stays possible.",
+                            flashcard_q=f"What is the key constraint in {ch_title}?",
+                            flashcard_a="Restrict attention to outcomes matching the given condition before computing the ratio.",
+                        )
+                    )
+
         await self.db.commit()
         await self.db.refresh(window)
         return window
+
+    async def save_teach_back_evaluation(
+        self,
+        *,
+        institution_id: str,
+        student_id: str,
+        lecture_id: str,
+        chapter_index: int,
+        concept_id: str | None,
+        teach_back_score: float,
+        depth_level: int,
+    ) -> EngagementWindow:
+        latest = await self.get_latest_student_window(institution_id, student_id, lecture_id=lecture_id)
+        if latest is not None and latest.chapter_index == chapter_index:
+            latest.teach_back_score = teach_back_score
+            latest.depth_level = depth_level
+            if concept_id:
+                latest.concept_id = concept_id
+            await self.db.commit()
+            await self.db.refresh(latest)
+            return latest
+
+        req = IngestWindowRequest(
+            student_id=student_id,
+            lecture_id=lecture_id,
+            chapter_index=chapter_index,
+            concept_id=concept_id,
+            mode="Recorded",
+            visual_score=None,
+            playback_score=0.80,
+            interaction_score=max(0.65, teach_back_score),
+            camera_active=False,
+            occluded_flag=False,
+            teach_back_score=teach_back_score,
+            depth_level=depth_level,
+            questions_asked=1,
+        )
+        return await self.record_engagement_window(institution_id, req)
 
     async def get_latest_student_window(
         self, institution_id: str, student_id: str, lecture_id: str | None = None
@@ -377,11 +466,14 @@ class AnalyticsRepository:
                 EngagementWindow.student_id == student_id,
                 EngagementWindow.lecture_id == lecture_id,
             )
-            .order_by(EngagementWindow.timestamp.desc())
-            .limit(12)
+            .order_by(EngagementWindow.timestamp.asc())
+            .limit(40)
         )
-        recent_windows = list((await self.db.execute(windows_stmt)).scalars().all())
-        if not recent_windows:
+        chronological_windows = list((await self.db.execute(windows_stmt)).scalars().all())
+        lecture = await self.get_lecture(institution_id, lecture_id)
+        chapter_titles = parse_chapters_json(lecture.chapters_json if lecture else None)
+
+        if not chronological_windows:
             return EngagementOverviewResponse(
                 student_id=student_id,
                 lecture_id=lecture_id,
@@ -397,47 +489,136 @@ class AnalyticsRepository:
                 stored_10s_fields=STORED_10S_FIELDS,
                 courses=courses,
                 recap_pack=recap_items,
+                revisit_clips=[],
+                concept_journey=[],
                 e1_e5_ladder=E1_E5_BENCHMARKS,
                 benchmark_note="Calibrated on DAiSEE & OULAD reference splits; awaiting first live 10s window.",
                 session_receipt=SessionReceiptOut(
                     collected="No 10s learning windows have been recorded yet for this account.",
                     inferred="Nothing inferred yet. Start a lesson check or coding practice to generate your Compass.",
                     visibility="Only you can see this companion.",
+                    longest_sustained_windows=0,
+                    teach_back_depth=None,
                 ),
                 last_updated=None,
             )
 
-        latest = recent_windows[0]
-        chronological_scores = [w.total_score for w in reversed(recent_windows)]
-        smoothed = moving_average(chronological_scores, window_size=3)[-1]
+        latest = chronological_windows[-1]
+        raw_scores = [float(w.total_score) for w in chronological_windows]
+        smoothed = moving_average(raw_scores, window_size=3)[-1]
+        sustained_streak = longest_sustained(raw_scores, threshold=0.70)
+        sharp_drop = max_drop(raw_scores)
+
+        derived_compass, derived_research, base_drop_risk = map_score_to_labels(
+            smoothed,
+            i_am_lost=latest.i_am_lost,
+            mode=latest.mode,
+            coding_errors=latest.coding_errors,
+            coding_runs=latest.coding_runs,
+            confidence_tap=latest.confidence_tap,
+        )
         effective_compass: CompassState = (
             latest.student_correction  # type: ignore[assignment]
             if latest.student_correction
-            else latest.compass_state
+            else derived_compass
         )
-        risk_band = "High" if latest.drop_risk_pct >= 50 else "Moderate" if latest.drop_risk_pct >= 25 else "Low"
+        effective_drop_risk = min(98, base_drop_risk + int(round(sharp_drop * 15)))
+        risk_band = "High" if effective_drop_risk >= 50 else "Moderate" if effective_drop_risk >= 25 else "Low"
+
+        # Merge struggle/rewind intervals into clean Moments to Revisit clips
+        raw_intervals: list[tuple[int, int]] = []
+        interval_chapters: dict[int, int] = {}
+        for win in chronological_windows:
+            if win.i_am_lost or win.total_score < 0.62:
+                center = (
+                    win.video_position_sec
+                    if win.video_position_sec is not None
+                    else (win.chapter_index * 300) + 15
+                )
+                start_sec = max(0, center - 15)
+                end_sec = center + 15
+                raw_intervals.append((start_sec, end_sec))
+                interval_chapters[start_sec] = win.chapter_index
+
+        merged_raw = merge_intervals(raw_intervals, allow_adjacent=True)
+        revisit_clips = [
+            RevisitClipOut(
+                start_sec=start_sec,
+                end_sec=end_sec,
+                chapter_index=interval_chapters.get(start_sec, start_sec // 300),
+                label=f"{start_sec // 60:02d}:{start_sec % 60:02d}–{end_sec // 60:02d}:{end_sec % 60:02d}",
+            )
+            for start_sec, end_sec in merged_raw
+        ]
+
+        # Build Concept Journey from per-chapter real student windows
+        by_chapter: dict[int, list[EngagementWindow]] = {}
+        for win in chronological_windows:
+            by_chapter.setdefault(win.chapter_index, []).append(win)
+
+        concept_journey: list[ConceptJourneyPointOut] = []
+        for idx, ch_title in enumerate(chapter_titles[:5]):
+            ch_windows = by_chapter.get(idx, [])
+            sec_stamp = idx * 300 + 130
+            time_label = f"{sec_stamp // 60:02d}:{sec_stamp % 60:02d}"
+            if ch_windows:
+                last_w = ch_windows[-1]
+                ch_compass = (
+                    last_w.student_correction or last_w.compass_state
+                )
+                effort, understanding = mode_to_effort_understanding(ch_compass)  # type: ignore[arg-type]
+                note = (
+                    f"{len(ch_windows)} window(s) recorded · average score {round(sum(w.total_score for w in ch_windows) / len(ch_windows) * 100)}%."
+                )
+            else:
+                ch_compass = None
+                effort, understanding = None, None
+                note = f"No windows captured yet for {ch_title}."
+
+            concept_journey.append(
+                ConceptJourneyPointOut(
+                    chapter_index=idx,
+                    time_label=time_label,
+                    title=ch_title,
+                    effort=effort,
+                    understanding=understanding,
+                    compass_state=ch_compass,  # type: ignore[arg-type]
+                    note=note,
+                )
+            )
+
+        depth_map = {1: "surface", 2: "procedural", 3: "conceptual"}
+        latest_depth_val = next(
+            (w.depth_level for w in reversed(chronological_windows) if w.depth_level in depth_map),
+            0,
+        )
+        teach_back_depth = depth_map.get(latest_depth_val)
 
         return EngagementOverviewResponse(
             student_id=student_id,
             lecture_id=latest.lecture_id,
             has_data=True,
             compass_state=effective_compass,
-            research_label=latest.research_label,  # type: ignore[arg-type]
+            research_label=derived_research,
             continuous_score=round(smoothed, 4),
             confidence=latest.confidence,
-            drop_risk_pct=latest.drop_risk_pct,
-            drop_risk_label=f"{risk_band} ({latest.drop_risk_pct}%)",
+            drop_risk_pct=effective_drop_risk,
+            drop_risk_label=f"{risk_band} ({effective_drop_risk}%)",
             zero_camera_penalty=(not latest.camera_active) or latest.occluded_flag,
             shared_record=latest.shared_record,
             stored_10s_fields=STORED_10S_FIELDS,
             courses=courses,
             recap_pack=recap_items,
+            revisit_clips=revisit_clips,
+            concept_journey=concept_journey,
             e1_e5_ladder=E1_E5_BENCHMARKS,
             benchmark_note="Calibrated on DAiSEE & OULAD reference splits; live demo uses camera-free or on-device cues.",
             session_receipt=SessionReceiptOut(
                 collected="10-second playback checkpoints, check confidence, and interaction counts (zero raw video).",
-                inferred=f"Current state: {effective_compass} (confidence {latest.confidence}%). Not a grade.",
+                inferred=f"Smoothed state: {effective_compass} (confidence {latest.confidence}%). Longest steady streak: {sustained_streak} window(s).",
                 visibility="Shared with advisor preview" if latest.shared_record else "Private to your student account",
+                longest_sustained_windows=sustained_streak,
+                teach_back_depth=teach_back_depth,
             ),
             last_updated=latest.timestamp,
         )
@@ -714,9 +895,13 @@ class AnalyticsRepository:
                 EngagementWindow.support_note.is_not(None),
             )
             .order_by(EngagementWindow.timestamp.desc())
-            .limit(6)
+            .limit(24)
         )
-        support_windows = list((await self.db.execute(support_stmt)).scalars().all())
+        raw_support_windows = list((await self.db.execute(support_stmt)).scalars().all())
+        least_ids = {
+            wid for wid, _ in k_least_engaged([(w.id, w.total_score) for w in raw_support_windows], k=6)
+        }
+        support_windows = [w for w in raw_support_windows if w.id in least_ids][:6]
         support_list = [
             SupportEntryOut(
                 code=f"L{idx + 1:02d}",
@@ -731,8 +916,56 @@ class AnalyticsRepository:
             for idx, win in enumerate(support_windows)
         ]
 
+        # Window-max over visible struggle counts + merge_intervals for privacy-safe struggle clips
+        visible_chapters = [ch for ch in lost_map if ch.visible and ch.reported_lost is not None]
+        lost_series = [float(ch.reported_lost or 0) for ch in visible_chapters]
+        peak_window = window_max(lost_series, window_size=2)[-1] if lost_series else 0.0
+
+        visible_chapter_set = {ch.chapter_index for ch in visible_chapters}
+        cohort_intervals: list[tuple[int, int]] = []
+        cohort_ch_lookup: dict[int, int] = {}
+        if visible_chapter_set:
+            lost_win_stmt = (
+                select(EngagementWindow.chapter_index, EngagementWindow.video_position_sec)
+                .where(
+                    EngagementWindow.institution_id == institution_id,
+                    EngagementWindow.lecture_id == lecture_id,
+                    EngagementWindow.i_am_lost.is_(True),
+                    EngagementWindow.chapter_index.in_(visible_chapter_set),
+                )
+            )
+            for ch_idx, vpos in (await self.db.execute(lost_win_stmt)).all():
+                center = vpos if vpos is not None else (ch_idx * 300) + 20
+                start_s = max(0, center - 15)
+                cohort_intervals.append((start_s, center + 15))
+                cohort_ch_lookup[start_s] = ch_idx
+        merged_struggle_clips = [
+            RevisitClipOut(
+                start_sec=s,
+                end_sec=e,
+                chapter_index=cohort_ch_lookup.get(s, s // 300),
+                label=f"{s // 60:02d}:{s % 60:02d}–{e // 60:02d}:{e % 60:02d}",
+            )
+            for s, e in merge_intervals(cohort_intervals, allow_adjacent=True)
+        ]
+
+        recovery_stmt = (
+            select(EngagementWindow.recovered)
+            .where(
+                EngagementWindow.institution_id == institution_id,
+                EngagementWindow.lecture_id == lecture_id,
+                EngagementWindow.recovered.is_not(None),
+            )
+        )
+        recovery_flags = list((await self.db.execute(recovery_stmt)).scalars().all())
+        recovered_pct = (
+            int(round((sum(1 for flag in recovery_flags if flag) / len(recovery_flags)) * 100))
+            if recovery_flags
+            else None
+        )
+
         recommendation = (
-            f"Pause for a 60s worked example on '{hottest_topic}' ({hottest_count} distinct students flagged lost)."
+            f"Pause for a 60s worked example on '{hottest_topic}' ({hottest_count} distinct students flagged lost; sliding peak {int(round(peak_window))})."
             if hottest_topic
             else "Class signal is steady — run a 20s concept check before moving to the next chapter."
         )
@@ -749,6 +982,8 @@ class AnalyticsRepository:
             do_next_recommendation=recommendation,
             lost_moment_map=lost_map,
             drop_forecast_pct=drop_forecast_pct,
+            recovered_pct=recovered_pct,
+            merged_struggle_clips=merged_struggle_clips,
             support_list=support_list,
         )
 

@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import TokenPayload, get_current_user, require_role
-from app.repositories.analytics_repo import AnalyticsRepository
+from app.repositories.analytics_repo import AnalyticsRepository, parse_chapters_json
 from app.schemas.api import (
     ClassroomMode,
     CompassState,
@@ -15,7 +15,10 @@ from app.schemas.api import (
     IngestWindowRequest,
     IngestWindowResponse,
     ResearchLabel,
+    TeachBackEvaluateRequest,
+    TeachBackEvaluateResponse,
 )
+from app.services.engagement_engine import evaluate_teach_back_rubric
 from app.services.realtime import event_publisher
 
 router = APIRouter(tags=["engagement"])
@@ -81,6 +84,8 @@ async def ingest_window(
         zero_camera_penalty=(not window.camera_active) or window.occluded_flag,
         confidence_tap=window.confidence_tap,
         teach_back_score=window.teach_back_score,
+        recovered=window.recovered,
+        video_position_sec=window.video_position_sec,
         compass_state=cast(CompassState, window.compass_state),
         research_label=cast(ResearchLabel, window.research_label),
         drop_risk_pct=window.drop_risk_pct,
@@ -122,4 +127,48 @@ async def correct_student_engagement(
         compass_state=cast(CompassState, updated.compass_state),
         shared_record=updated.shared_record,
         updated_at=updated.timestamp,
+    )
+
+
+@router.post("/teach-back/evaluate", response_model=TeachBackEvaluateResponse)
+async def evaluate_teach_back(
+    payload: TeachBackEvaluateRequest,
+    user: TokenPayload = Depends(require_role("Student", "Teacher", "Admin")),
+    db: AsyncSession = Depends(get_db),
+) -> TeachBackEvaluateResponse:
+    """Evaluate student's 2-line Teach-Back against concept rubric and persist depth level."""
+    repo = AnalyticsRepository(db)
+    lecture = await repo.get_lecture(user.institution_id, payload.lecture_id)
+    if lecture is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Target lecture session not found.",
+        )
+
+    chapters = parse_chapters_json(lecture.chapters_json)
+    chapter_title = (
+        chapters[payload.chapter_index]
+        if 0 <= payload.chapter_index < len(chapters)
+        else None
+    )
+    score, depth_level, depth_label, matched_keywords, feedback = evaluate_teach_back_rubric(
+        payload.explanation,
+        concept_id=payload.concept_id,
+        chapter_title=chapter_title,
+    )
+    await repo.save_teach_back_evaluation(
+        institution_id=user.institution_id,
+        student_id=user.student_id,
+        lecture_id=payload.lecture_id,
+        chapter_index=payload.chapter_index,
+        concept_id=payload.concept_id,
+        teach_back_score=score,
+        depth_level=depth_level,
+    )
+    return TeachBackEvaluateResponse(
+        teach_back_score=score,
+        depth_level=depth_level,
+        depth_label=depth_label,
+        matched_keywords=matched_keywords,
+        feedback=feedback,
     )

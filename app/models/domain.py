@@ -171,6 +171,8 @@ class EngagementWindow(Base):
     teach_back_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     depth_level: Mapped[int] = mapped_column(Integer, default=0)
     evidence_quality: Mapped[float] = mapped_column(Float, default=0.7)
+    recovered: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    video_position_sec: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     shared_record: Mapped[bool] = mapped_column(Boolean, default=False)
     student_correction: Mapped[str | None] = mapped_column(String(64), nullable=True)

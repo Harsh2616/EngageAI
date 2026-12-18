@@ -167,6 +167,8 @@ class IngestWindowRequest(BaseModel):
     questions_asked: int = Field(default=0, ge=0, le=100)
     teach_back_score: float | None = Field(default=None, ge=0.0, le=1.0)
     depth_level: int = Field(default=0, ge=0, le=5)
+    recovered: bool | None = None
+    video_position_sec: int | None = Field(default=None, ge=0, le=86400)
 
     consented_support: bool = False
     support_note: str | None = Field(default=None, max_length=280)
@@ -192,6 +194,8 @@ class IngestWindowResponse(BaseModel):
 
     confidence_tap: int | None = None
     teach_back_score: float | None = None
+    recovered: bool | None = None
+    video_position_sec: int | None = None
 
     compass_state: CompassState
     research_label: ResearchLabel
@@ -239,12 +243,35 @@ class BenchmarkStepOut(BaseModel):
     metric: str
 
 
+class ConceptJourneyPointOut(BaseModel):
+    """Per-chapter Concept Journey curve coordinate derived from real windows."""
+
+    chapter_index: int
+    time_label: str
+    title: str
+    effort: int | None = Field(default=None, ge=0, le=100)
+    understanding: int | None = Field(default=None, ge=0, le=100)
+    compass_state: CompassState | None = None
+    note: str
+
+
+class RevisitClipOut(BaseModel):
+    """Merged [start_sec, end_sec] struggle/rewind clip interval."""
+
+    start_sec: int
+    end_sec: int
+    label: str
+    chapter_index: int
+
+
 class SessionReceiptOut(BaseModel):
     """Plain-English session transparency receipt for Student Companion."""
 
     collected: str
     inferred: str
     visibility: str
+    longest_sustained_windows: int = 0
+    teach_back_depth: str | None = None
 
 
 class EngagementOverviewResponse(BaseModel):
@@ -264,10 +291,31 @@ class EngagementOverviewResponse(BaseModel):
     stored_10s_fields: list[str]
     courses: list[CourseMasteryOut]
     recap_pack: list[RecapItemOut]
+    revisit_clips: list[RevisitClipOut] = Field(default_factory=list)
+    concept_journey: list[ConceptJourneyPointOut] = Field(default_factory=list)
     e1_e5_ladder: list[BenchmarkStepOut]
     benchmark_note: str
     session_receipt: SessionReceiptOut
     last_updated: datetime | None = None
+
+
+class TeachBackEvaluateRequest(BaseModel):
+    """Rubric-graded 2-line student Teach-Back evaluation request."""
+
+    lecture_id: str = Field(default="lec-cs204-12", max_length=64)
+    chapter_index: int = Field(default=2, ge=0, le=50)
+    concept_id: str | None = Field(default=None, max_length=120)
+    explanation: str = Field(min_length=3, max_length=600)
+
+
+class TeachBackEvaluateResponse(BaseModel):
+    """Rubric evaluation result persisted to EngagementWindow."""
+
+    teach_back_score: float = Field(ge=0.0, le=1.0)
+    depth_level: int = Field(ge=1, le=3)
+    depth_label: Literal["surface", "procedural", "conceptual"]
+    matched_keywords: list[str]
+    feedback: str
 
 
 class EngagementCorrectionRequest(BaseModel):
@@ -367,6 +415,8 @@ class ClassDashboardResponse(BaseModel):
     do_next_recommendation: str
     lost_moment_map: list[ChapterLostSummary]
     drop_forecast_pct: list[int]
+    recovered_pct: int | None = None
+    merged_struggle_clips: list[RevisitClipOut] = Field(default_factory=list)
     support_list: list[SupportEntryOut]
 
 

@@ -638,3 +638,82 @@ async def test_realtime_bounded_queue_eviction() -> None:
     await publisher.publish("lecture:evict", "tick", {"n": 2})
     await publisher.publish("lecture:evict", "tick", {"n": 3})
     assert "lecture:evict" not in publisher._topics
+
+
+async def test_dsa_wired_smoothing_longest_sustained_and_merged_clips(client: AsyncClient) -> None:
+    headers, _ = await _register_student(client, email="dsa@uni.edu", student_id="stu-dsa")
+    windows = [
+        {"chapter_index": 0, "playback_score": 0.90, "interaction_score": 0.85, "video_position_sec": 120, "i_am_lost": False},
+        {"chapter_index": 1, "playback_score": 0.86, "interaction_score": 0.82, "video_position_sec": 490, "i_am_lost": False},
+        {"chapter_index": 4, "playback_score": 0.35, "interaction_score": 0.40, "video_position_sec": 840, "i_am_lost": True},
+        {"chapter_index": 4, "playback_score": 0.42, "interaction_score": 0.45, "video_position_sec": 855, "i_am_lost": True},
+        {"chapter_index": 2, "playback_score": 0.84, "interaction_score": 0.82, "video_position_sec": 920, "i_am_lost": False},
+        {"chapter_index": 2, "playback_score": 0.85, "interaction_score": 0.84, "video_position_sec": 930, "i_am_lost": False},
+        {"chapter_index": 3, "playback_score": 0.88, "interaction_score": 0.86, "video_position_sec": 1120, "i_am_lost": False},
+    ]
+    for w in windows:
+        res = await client.post(
+            "/api/ingest/window",
+            headers=headers,
+            json={"student_id": "stu-dsa", "lecture_id": "lec-cs204-12", "mode": "Recorded", **w},
+        )
+        assert res.status_code == 201
+
+    overview = (await client.get("/api/engagement/stu-dsa", headers=headers)).json()
+    assert overview["has_data"] is True
+    assert overview["session_receipt"]["longest_sustained_windows"] == 3
+    # Adjacent 840 (+/-15) and 855 (+/-15) merge into one [825, 870] revisit clip
+    assert len(overview["revisit_clips"]) == 1
+    assert overview["revisit_clips"][0]["start_sec"] == 825
+    assert overview["revisit_clips"][0]["end_sec"] == 870
+    # Dynamic RecapItem was upserted for chapter 4 struggle
+    assert any(item["chapter_index"] == 4 for item in overview["recap_pack"])
+    assert len(overview["concept_journey"]) == 5
+
+
+async def test_closed_loop_recovery_and_teach_back_rubric(client: AsyncClient) -> None:
+    student_headers, _ = await _register_student(client, email="tb@uni.edu", student_id="stu-tb")
+    teacher_headers, _ = await _demo_headers(client, "kavita@engageai.edu")
+
+    for rec in (True, False):
+        res = await client.post(
+            "/api/ingest/window",
+            headers=student_headers,
+            json={
+                "student_id": "stu-tb",
+                "lecture_id": "lec-cs204-12",
+                "chapter_index": 2,
+                "mode": "Recorded",
+                "playback_score": 0.72,
+                "interaction_score": 0.78,
+                "help_requests": 1,
+                "recovered": rec,
+                "video_position_sec": 860,
+            },
+        )
+        assert res.status_code == 201
+
+    dash = (await client.get("/api/dashboard/class/lec-cs204-12", headers=teacher_headers)).json()
+    assert dash["recovered_pct"] == 50
+    assert len(dash["merged_struggle_clips"]) >= 1
+    assert "sliding peak" in dash["do_next_recommendation"]
+
+    tb = await client.post(
+        "/api/teach-back/evaluate",
+        headers=student_headers,
+        json={
+            "lecture_id": "lec-cs204-12",
+            "chapter_index": 2,
+            "concept_id": "Conditional probability",
+            "explanation": "Only the green marbles count in the denominator because knowing it is green shrinks the possible outcomes.",
+        },
+    )
+    assert tb.status_code == 200
+    tb_data = tb.json()
+    assert tb_data["depth_level"] == 3
+    assert tb_data["depth_label"] == "conceptual"
+    assert tb_data["teach_back_score"] >= 0.80
+
+    overview = (await client.get("/api/engagement/stu-tb", headers=student_headers)).json()
+    assert overview["session_receipt"]["teach_back_depth"] == "conceptual"
+

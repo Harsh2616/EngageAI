@@ -1,5 +1,6 @@
 from dataclasses import dataclass
-from typing import Protocol
+import re
+from typing import Literal, Protocol
 
 from app.schemas.api import (
     BenchmarkStepOut,
@@ -225,6 +226,152 @@ class DeterministicEngagementScorer:
             research_label=research_label,
             drop_risk_pct=drop_risk_pct,
         )
+
+
+def map_score_to_labels(
+    score: float,
+    *,
+    i_am_lost: bool = False,
+    mode: str = "Recorded",
+    coding_errors: int = 0,
+    coding_runs: int = 0,
+    confidence_tap: int | None = None,
+) -> tuple[CompassState, ResearchLabel, int]:
+    """Map a smoothed engagement score into CompassState, ResearchLabel, and drop risk."""
+    if score >= 0.78:
+        research_label: ResearchLabel = "Highly Engaged"
+    elif score >= 0.52:
+        research_label = "Moderately Engaged"
+    else:
+        research_label = "Disengaged"
+
+    if i_am_lost:
+        compass_state: CompassState = "Stuck but Trying"
+        drop_risk_pct = max(48, int(round((1.0 - score) * 100)))
+    elif mode == "Coding Lab" and coding_errors >= 2 and coding_runs >= 2:
+        compass_state = "Stuck but Trying"
+        drop_risk_pct = max(36, int(round((1.0 - score) * 90)))
+    elif confidence_tap is not None and confidence_tap <= 2 and score >= 0.55:
+        compass_state = "Stuck but Trying"
+        drop_risk_pct = max(34, int(round((1.0 - score) * 85)))
+    elif score >= 0.82:
+        compass_state = "Deep Focus"
+        drop_risk_pct = max(6, int(round((1.0 - score) * 55)))
+    elif score >= 0.65:
+        compass_state = "On Track"
+        drop_risk_pct = max(12, int(round((1.0 - score) * 65)))
+    elif score >= 0.45:
+        compass_state = "Drifting"
+        drop_risk_pct = min(78, int(round((1.0 - score) * 95)))
+    else:
+        compass_state = "Needs Check-In"
+        drop_risk_pct = min(92, int(round((1.0 - score) * 105)))
+
+    return compass_state, research_label, drop_risk_pct
+
+
+_DOMAIN_KEYWORDS = {
+    "green",
+    "marble",
+    "marbles",
+    "denominator",
+    "numerator",
+    "sample",
+    "space",
+    "given",
+    "condition",
+    "conditional",
+    "subset",
+    "outcomes",
+    "possible",
+    "branch",
+    "multiply",
+    "independent",
+    "subproblem",
+    "subproblems",
+    "memoization",
+    "table",
+    "transition",
+    "base",
+    "orthogonal",
+    "projection",
+    "perpendicular",
+    "residual",
+    "subspace",
+    "bayes",
+    "tree",
+    "filter",
+    "narrows",
+    "shrinks",
+}
+
+_CAUSAL_TERMS = {
+    "because",
+    "since",
+    "therefore",
+    "narrows",
+    "shrinks",
+    "reduces",
+    "only",
+    "when",
+    "given",
+    "depends",
+    "implies",
+    "so",
+    "means",
+    "excluding",
+    "excludes",
+}
+
+
+def evaluate_teach_back_rubric(
+    explanation: str,
+    *,
+    concept_id: str | None = None,
+    chapter_title: str | None = None,
+) -> tuple[float, int, Literal["surface", "procedural", "conceptual"], list[str], str]:
+    """Score a student's 2-line Teach-Back on concept keyword coverage and causal reasoning."""
+    tokens = set(re.findall(r"[a-z0-9]+", explanation.lower()))
+    word_count = len(explanation.strip().split())
+
+    context_terms: set[str] = set()
+    for text in (concept_id or "", chapter_title or ""):
+        for tok in re.findall(r"[a-z0-9]+", text.lower()):
+            if len(tok) >= 4:
+                context_terms.add(tok)
+
+    keyword_pool = _DOMAIN_KEYWORDS | context_terms
+    matched = sorted(tokens & keyword_pool)
+    causal_hits = sorted(tokens & _CAUSAL_TERMS)
+
+    if len(matched) >= 2 and len(causal_hits) >= 1 and word_count >= 8:
+        score = round(min(0.96, 0.80 + 0.03 * len(matched) + 0.02 * len(causal_hits)), 2)
+        return (
+            score,
+            3,
+            "conceptual",
+            matched,
+            "Conceptual explanation: you connected the domain idea with why the rule changes.",
+        )
+
+    if len(matched) >= 1 and word_count >= 5:
+        score = round(min(0.79, 0.62 + 0.04 * len(matched) + (0.04 if causal_hits else 0.0)), 2)
+        return (
+            score,
+            2,
+            "procedural",
+            matched,
+            "Procedural grasp: try adding one 'because...' clause explaining why excluded cases drop out.",
+        )
+
+    score = round(min(0.56, 0.36 + 0.03 * min(5, word_count)), 2)
+    return (
+        score,
+        1,
+        "surface",
+        matched,
+        "Surface summary: name the key constraint or clue and explain how it narrows the possible outcomes.",
+    )
 
 
 def get_engagement_scorer() -> DeterministicEngagementScorer:
