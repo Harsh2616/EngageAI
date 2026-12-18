@@ -7,9 +7,11 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "format": "oxfmt"
+    "format": "oxfmt",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.4.0",
     "@radix-ui/react-switch": "^1.4.5",
     "lucide-react": "^1.94.0",
     "motion": "^15.0.3",
@@ -19,6 +21,7 @@
     "react-router-dom": "^7.18.8"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.0.0",
     "@types/node": "^22.0.0",
     "@types/qrcode": "^1.5.6",

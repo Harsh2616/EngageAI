@@ -14,16 +14,21 @@ import {
   MessageSquareText,
   Radio,
   RotateCcw,
+  Users,
 } from 'lucide-react'
+import { helpCopy, type HelpLang } from './i18n/helpCopy'
 import {
   evaluateTeachBack,
   fetchActivePoll,
   fetchLectureDetails,
+  fetchPeerHints,
   getActiveStudentId,
   ingestWindow,
   respondToPoll,
+  submitPeerHint,
   subscribeToLectureStream,
   type LectureOut,
+  type PeerHintListResponse,
   type PollOut,
 } from './services/api'
 import { button, chapters as defaultChapters, clay, dark, mono, panel, soft } from './studio-ui'
@@ -79,12 +84,17 @@ export default function SidecarStudio() {
   const [confidenceTap, setConfidenceTap] = useState<number>(3)
   const [pollFeedback, setPollFeedback] = useState('')
 
-  // Adaptive help & Teach-Back
+  // Adaptive help, multilingual UI & Peer Hints
+  const [helpLang, setHelpLang] = useState<HelpLang>('en')
   const [selectedHelp, setSelectedHelp] = useState<string | null>(null)
   const [hintsUsed, setHintsUsed] = useState(0)
   const [helpRequests, setHelpRequests] = useState(0)
+  const [peerHintsData, setPeerHintsData] = useState<PeerHintListResponse | null>(null)
+  const [peerHintDraft, setPeerHintDraft] = useState('')
+  const [peerHintStatus, setPeerHintStatus] = useState('')
   const [teachBack, setTeachBack] = useState('')
   const [teachBackStatus, setTeachBackStatus] = useState('')
+  const t = helpCopy[helpLang]
 
   // Chromium Document Picture-in-Picture container
   const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null)
@@ -106,6 +116,9 @@ export default function SidecarStudio() {
     void fetchActivePoll(lectureId).then(poll => {
       if (!ignore && poll) setActivePoll(poll)
     }).catch(() => null)
+    void fetchPeerHints(lectureId, safeIndex).then(res => {
+      if (!ignore && res) setPeerHintsData(res)
+    }).catch(() => null)
 
     const unsubscribe = subscribeToLectureStream(lectureId, {
       onConnected: () => setConnected(true),
@@ -119,7 +132,7 @@ export default function SidecarStudio() {
       ignore = true
       unsubscribe()
     }
-  }, [lectureId])
+  }, [lectureId, safeIndex])
 
   useEffect(() => {
     return () => {
@@ -295,9 +308,24 @@ export default function SidecarStudio() {
           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#25332d] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#bce5cc]">
             <Radio size={12} /> {connected ? 'Live Sync' : 'Sidecar Ready'}
           </span>
-          <span className="font-mono text-xs text-[#c4d5ca]">
-            {lecture?.join_code ?? 'CS204A'}
-          </span>
+          <div className="flex items-center gap-1.5">
+            {(['en', 'kn', 'hi'] as const).map(code => (
+              <button
+                key={code}
+                type="button"
+                aria-pressed={helpLang === code}
+                onClick={() => setHelpLang(code)}
+                className={`rounded-md px-2 py-0.5 font-mono text-[11px] uppercase ${
+                  helpLang === code ? 'bg-[#bce5cc] font-bold text-ink' : 'bg-[#252b2b] text-[#c4d5ca] hover:bg-[#333c3a]'
+                }`}
+              >
+                {code}
+              </button>
+            ))}
+            <span className="font-mono text-xs text-[#c4d5ca]">
+              {lecture?.join_code ?? 'CS204A'}
+            </span>
+          </div>
         </div>
 
         <h1 className="mt-2.5 text-lg font-semibold leading-snug tracking-[-0.03em]">
@@ -339,7 +367,7 @@ export default function SidecarStudio() {
             className={`${clay} min-h-11 flex-1 rounded-full`}
           >
             <HelpCircle size={16} />
-            {lostCountHere > 0 ? `Still stuck on this (${lostCountHere})` : "I'm Lost on this concept"}
+            {lostCountHere > 0 ? `${t.stillStuck} (${lostCountHere})` : t.imLost}
           </button>
           {lostCountHere > 0 && (
             <button
@@ -347,7 +375,7 @@ export default function SidecarStudio() {
               onClick={handleClearLostHere}
               className={`${button} min-h-11 rounded-full border border-[#5b6961] bg-[#24292b] px-3 text-xs text-[#d0dfd5] hover:bg-[#333c3a]`}
             >
-              <Check size={14} /> Got it now
+              <Check size={14} /> {t.gotItNow}
             </button>
           )}
         </div>
@@ -417,11 +445,15 @@ export default function SidecarStudio() {
         )}
       </section>
 
-      {/* 1-Tap Adaptive Help */}
+      {/* 1-Tap Adaptive Help + k>=5 Peer Hints */}
       <section className={`${panel} space-y-2.5 p-4`}>
         <p className={`${mono} text-sage`}>Need Help Right Now?</p>
         <div className="grid grid-cols-3 gap-1.5">
-          {helpCards.map(card => (
+          {([
+            { id: '60s Recap', label: t.options['60s Recap'] },
+            { id: 'Worked Example', label: t.options['Worked Example'] },
+            { id: 'Quick Hint', label: t.options['Quick Hint'] },
+          ] as const).map(card => (
             <button
               key={card.id}
               type="button"
@@ -434,15 +466,80 @@ export default function SidecarStudio() {
               }`}
             >
               {card.id === 'Quick Hint' ? <Lightbulb size={13} /> : <BookOpen size={13} />}
-              {card.title}
+              {card.label}
             </button>
           ))}
         </div>
         {selectedHelp && (
           <p role="status" className="rounded-xl bg-[#f3f6f2] p-3 text-xs leading-relaxed text-ink">
-            {helpCards.find(c => c.id === selectedHelp)?.body}
+            {selectedHelp === '60s Recap'
+              ? `${currentConcept}: ${t.recapSuffix}`
+              : selectedHelp === 'Worked Example'
+                ? t.workedExample
+                : t.quickHint}
           </p>
         )}
+
+        <div className="space-y-2 border-t border-line pt-2.5">
+          <p className="flex items-center gap-1.5 text-xs font-semibold text-sage">
+            <Users size={13} /> {t.peerHintsTitle}
+          </p>
+          {peerHintsData?.unlocked ? (
+            <>
+              {peerHintsData.hints.length > 0 ? (
+                <ul className="space-y-1.5">
+                  {peerHintsData.hints.slice(0, 3).map(h => (
+                    <li key={h.id} className="rounded-xl bg-[#eaf2ed] px-3 py-2 text-xs text-ink">
+                      “{h.hint_text}”
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-xs text-muted">{t.peerHintsEmpty}</p>
+              )}
+              {confidenceTap >= 3 && (
+                <form
+                  onSubmit={async event => {
+                    event.preventDefault()
+                    if (!peerHintDraft.trim()) return
+                    try {
+                      const created = await submitPeerHint(lectureId, {
+                        chapter_index: safeIndex,
+                        concept_id: currentConcept,
+                        hint_text: peerHintDraft.trim(),
+                      })
+                      if (created) {
+                        setPeerHintsData(prev =>
+                          prev ? { ...prev, hints: [created, ...prev.hints] } : prev,
+                        )
+                        setPeerHintDraft('')
+                        setPeerHintStatus('Anonymous tip shared.')
+                      }
+                    } catch {
+                      setPeerHintStatus('Complete a check with confidence >= 3 to post.')
+                    }
+                  }}
+                  className="flex gap-1.5 pt-1"
+                >
+                  <input
+                    type="text"
+                    maxLength={180}
+                    value={peerHintDraft}
+                    onChange={e => setPeerHintDraft(e.target.value)}
+                    placeholder={t.peerHintPlaceholder}
+                    className="min-h-9 flex-1 rounded-lg border border-line bg-[#f9faf8] px-2.5 text-xs text-ink"
+                  />
+                  <button type="submit" disabled={!peerHintDraft.trim()} className={`${soft} min-h-9 px-2.5 text-xs disabled:opacity-50`}>
+                    {t.peerHintSubmit}
+                  </button>
+                </form>
+              )}
+              {peerHintStatus && <p role="status" className="text-[11px] text-sage">{peerHintStatus}</p>}
+            </>
+          ) : (
+            <p className="text-xs text-muted">{t.peerHintsLocked}</p>
+          )}
+        </div>
       </section>
 
       {/* 2-Line Private Teach-Back */}

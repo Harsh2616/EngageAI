@@ -7,15 +7,17 @@ import {
   RotateCcw, ShieldCheck, User, Video, VideoOff, WifiOff,
 } from 'lucide-react'
 import { CodingSandbox } from './components/CodingSandbox'
+import { useOnDeviceVision } from './hooks/useOnDeviceVision'
 import { useTelemetryBuffer } from './hooks/useTelemetryBuffer'
+import { helpCopy, type HelpLang } from './i18n/helpCopy'
 import {
   button, chapterAt, chapters, clay, clock, dark, Dialog, duration,
   mono, PageHeading, panel, soft, spring, Toggle, type Preferences,
 } from './studio-ui'
 import {
   evaluateTeachBack,
-  fetchActivePoll, fetchLectureDetails, getActiveStudentId, respondToPoll,
-  subscribeToLectureStream, type LectureOut, type PollOut,
+  fetchActivePoll, fetchLectureDetails, fetchPeerHints, getActiveStudentId, respondToPoll,
+  submitPeerHint, subscribeToLectureStream, type LectureOut, type PeerHintListResponse, type PollOut,
 } from './services/api'
 
 const classModes = ['Recorded', 'Live Class', 'Coding Lab'] as const
@@ -55,45 +57,93 @@ function LessonArt({ chapter, time }: { chapter: number, time: number }) {
   </svg>
 }
 
-type FaceReader = new (options: { maxDetectedFaces: number, fastMode: boolean }) => { detect: (video: HTMLVideoElement) => Promise<unknown[]> }
-function Camera({ on, change }: { on: boolean, change: (next: boolean) => void }) {
+function Camera({
+  on,
+  change,
+  onVisionUpdate,
+}: {
+  on: boolean
+  change: (next: boolean) => void
+  onVisionUpdate?: (visualScore: number | null, occluded: boolean) => void
+}) {
   const video = useRef<HTMLVideoElement>(null)
-  const [status, setStatus] = useState('Camera off')
-  const [visible, setVisible] = useState(false)
+  const [stream, setStream] = useState<MediaStream | null>(null)
+  const [camError, setCamError] = useState('')
+
+  const vision = useOnDeviceVision({
+    enabled: on && stream !== null,
+    stream,
+    videoElement: video.current,
+  })
+
   useEffect(() => {
-    if (!on) { setVisible(false); return }
-    let stopped = false, busy = false, stream: MediaStream | undefined, timer: number | undefined
-    const stop = () => { stopped = true; window.clearInterval(timer); stream?.getTracks().forEach(track => track.stop()); if (video.current) video.current.srcObject = null }
-    const hide = () => { if (document.hidden) { stop(); change(false) } }
-    document.addEventListener('visibilitychange', hide)
-    async function start() {
-      setVisible(false)
-      const Detector = (window as Window & { FaceDetector?: FaceReader }).FaceDetector
-      if (!Detector || !navigator.mediaDevices?.getUserMedia) { setStatus('Camera paused · face check unavailable in this browser'); return }
-      setStatus('Waiting for camera permission…')
-      try {
-        const reader = new Detector({ maxDetectedFaces: 1, fastMode: true })
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 } }, audio: false })
-        if (stopped || !video.current) { stop(); return }
-        video.current.srcObject = stream
-        await video.current.play()
-        if (stopped) return
-        setStatus('Checking for a visible face…')
-        timer = window.setInterval(async () => {
-          if (stopped || busy || !video.current || video.current.readyState < 2) return
-          busy = true
-          try {
-            const face = (await reader.detect(video.current)).length > 0
-            if (!stopped) { setVisible(face); setStatus(face ? 'Camera on · preview only' : 'Preview paused · face not visible') }
-          } catch {
-            if (!stopped) { setVisible(false); setStatus('Camera paused · face check unavailable'); stop() }
-          } finally { busy = false }
-        }, 450)
-      } catch { if (!stopped) { setStatus('Camera unavailable · permission or device issue'); stop() } }
+    onVisionUpdate?.(vision.visualScore, vision.occludedFlag)
+  }, [vision.visualScore, vision.occludedFlag, onVisionUpdate])
+
+  useEffect(() => {
+    if (!on) {
+      setStream(prev => {
+        prev?.getTracks().forEach(t => t.stop())
+        return null
+      })
+      setCamError('')
+      return
     }
+    let stopped = false
+    const hide = () => {
+      if (document.hidden) change(false)
+    }
+    document.addEventListener('visibilitychange', hide)
+
+    async function start() {
+      setCamError('')
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCamError('Camera preview unavailable in this browser.')
+        return
+      }
+      try {
+        const media = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 } },
+          audio: false,
+        })
+        if (stopped) {
+          media.getTracks().forEach(t => t.stop())
+          return
+        }
+        setStream(media)
+        if (video.current) {
+          video.current.srcObject = media
+          await video.current.play().catch(() => null)
+        }
+      } catch {
+        if (!stopped) setCamError('Camera permission denied or unavailable.')
+      }
+    }
+
     void start()
-    return () => { stop(); document.removeEventListener('visibilitychange', hide) }
+    return () => {
+      stopped = true
+      document.removeEventListener('visibilitychange', hide)
+      setStream(prev => {
+        prev?.getTracks().forEach(t => t.stop())
+        return null
+      })
+    }
   }, [on, change])
+
+  const visible = on && stream !== null && !vision.occludedFlag
+  const status = camError
+    ? camError
+    : vision.notice
+      ? vision.notice
+      : vision.status === 'active'
+        ? vision.occludedFlag
+          ? 'Paused · face covered'
+          : `On-device · ${vision.gazeProxy}`
+        : on
+          ? 'Starting on-device WASM…'
+          : 'Camera off'
+
   return on ? <div className="absolute top-2 right-2 z-10 w-[min(42%,10rem)] rounded-xl border border-[#758779] bg-ink p-1.5 shadow-xl sm:top-4 sm:right-4">
     <div className={`relative aspect-[4/3] overflow-hidden rounded-md bg-[#29342e] ${visible ? 'block' : 'hidden sm:block'}`}>
       <video ref={video} muted playsInline className={`h-full w-full -scale-x-100 object-cover ${visible ? 'opacity-100' : 'opacity-0'}`} />
@@ -222,11 +272,14 @@ function SmartHelpNudge({
   onSnooze,
   help,
   chooseHelp,
-  chapterEn,
+  chapterText,
   left,
   onResumeBreak,
   recoveryChoice,
   onAnswerRecovery,
+  helpLang,
+  peerHints,
+  onSubmitPeerHint,
   centered = true,
 }: {
   expanded: boolean
@@ -237,14 +290,21 @@ function SmartHelpNudge({
   onSnooze: () => void
   help: Help | null
   chooseHelp: (kind: Help) => void
-  chapterEn: string
+  chapterText: string
   left: number
   onResumeBreak: () => void
   recoveryChoice: number | null
   onAnswerRecovery: (choiceIndex: number, ok: boolean) => void
+  helpLang: HelpLang
+  peerHints: PeerHintListResponse | null
+  onSubmitPeerHint: (text: string) => Promise<void>
   centered?: boolean
 }) {
   const isSnoozed = now < snoozed
+  const t = helpCopy[helpLang]
+  const [tipInput, setTipInput] = useState('')
+  const [tipMsg, setTipMsg] = useState('')
+
   return (
     <motion.section
       layout
@@ -260,7 +320,7 @@ function SmartHelpNudge({
         className={`flex min-h-11 w-full flex-wrap items-center gap-2 rounded-full px-4 py-2 text-left text-sm font-semibold ${expanded ? 'px-1' : 'hover:bg-[#303b35]'}`}
       >
         <Lightbulb size={18} className="text-[#bce5cc]" />
-        {expanded ? reason : isSnoozed ? 'Help snoozed' : 'Help is here when you need it'}
+        {expanded ? reason : isSnoozed ? t.helpSnoozed : t.helpIdle}
         <ChevronDown size={16} className={`ml-auto transition-transform ${expanded ? 'rotate-180' : ''}`} />
       </button>
       <AnimatePresence initial={false}>
@@ -275,7 +335,7 @@ function SmartHelpNudge({
                   onClick={() => chooseHelp(kind)}
                   className={`${button} border border-[#65776b] ${help === kind ? 'bg-[#eaf3ec] text-ink' : 'text-white hover:bg-[#303b35]'}`}
                 >
-                  {kind}
+                  {t.options[kind]}
                 </button>
               ))}
               <button
@@ -283,12 +343,12 @@ function SmartHelpNudge({
                 className={`${button} text-[#c9dbd0] underline underline-offset-4`}
                 onClick={onSnooze}
               >
-                Snooze 2m
+                {t.snoozeLabel}
               </button>
             </div>
             {help && (
               <div role={help === '2m Break' ? undefined : 'status'} className="mt-3 space-y-3 rounded-xl bg-[#2b3730] p-3 text-sm leading-relaxed text-[#e1eee5]">
-                {help === 'Worked Example' ? worked : help === 'Quick Hint' ? hint : help === '60s Recap' ? `${chapterEn} Before counting, say what you know, cross out outcomes that don’t fit, and count only the outcomes still possible.` : (
+                {help === 'Worked Example' ? t.workedExample : help === 'Quick Hint' ? t.quickHint : help === '60s Recap' ? `${chapterText} ${t.recapSuffix}` : (
                   <div className="flex flex-wrap items-center gap-3">
                     <span className="font-mono tabular-nums" aria-label="Time remaining">{clock(left)}</span>
                     <span>{left ? 'Take a breath. The lesson is paused.' : 'Ready when you are.'}</span>
@@ -299,13 +359,13 @@ function SmartHelpNudge({
                 {help !== '2m Break' && (
                   <div className="border-t border-[#425248] pt-2.5">
                     <p className="text-xs font-semibold text-[#bce5cc]">
-                      Did that click? Try this quick 15s transfer check:
+                      {t.transferTitle}
                     </p>
                     <p className="mt-1 text-xs text-[#e1eee5]">
-                      A bag has 4 red and 6 green marbles (2 green are striped). Given the marble is green, what is P(striped | green)?
+                      {t.transferQuestion}
                     </p>
                     <div className="mt-2 flex flex-wrap gap-2">
-                      {(['2 / 6 (only green count)', '2 / 10 (all marbles)'] as const).map((label, idx) => (
+                      {t.transferChoices.map((label, idx) => (
                         <button
                           key={label}
                           type="button"
@@ -325,15 +385,57 @@ function SmartHelpNudge({
                     </div>
                     {recoveryChoice !== null && (
                       <p role="status" className="mt-2 text-xs text-[#bce5cc]">
-                        {recoveryChoice === 0
-                          ? 'Recovered! Only the 6 green marbles remain in the denominator.'
-                          : 'Close — once you know it is green, cross out the 4 red marbles first.'}
+                        {recoveryChoice === 0 ? t.transferOk : t.transferRetry}
                       </p>
                     )}
                   </div>
                 )}
               </div>
             )}
+
+            <div className="mt-3 space-y-2 rounded-xl border border-[#3e4c45] bg-[#232b27] p-3 text-xs">
+              <p className="font-semibold text-[#bce5cc]">{t.peerHintsTitle}</p>
+              {peerHints?.unlocked ? (
+                <>
+                  {peerHints.hints.length > 0 ? (
+                    <ul className="space-y-1">
+                      {peerHints.hints.slice(0, 3).map(item => (
+                        <li key={item.id} className="rounded-lg bg-[#2c3832] px-2.5 py-1.5 text-[#e6efe9]">
+                          “{item.hint_text}”
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-[#c4d5ca]">{t.peerHintsEmpty}</p>
+                  )}
+                  <form
+                    onSubmit={async e => {
+                      e.preventDefault()
+                      if (!tipInput.trim()) return
+                      await onSubmitPeerHint(tipInput.trim())
+                      setTipInput('')
+                      setTipMsg('Submitted')
+                    }}
+                    className="flex flex-wrap gap-1.5 pt-1"
+                  >
+                    <input
+                      type="text"
+                      maxLength={180}
+                      value={tipInput}
+                      onChange={e => setTipInput(e.target.value)}
+                      placeholder={t.peerHintPlaceholder}
+                      className="min-h-9 flex-1 rounded-lg border border-[#4f5f57] bg-ink px-2.5 text-xs text-white placeholder:text-[#98aba0]"
+                    />
+                    <button type="submit" disabled={!tipInput.trim()} className={`${button} min-h-9 border border-[#5f7368] px-3 text-xs text-[#d9ecdf] hover:bg-[#314038] disabled:opacity-50`}>
+                      {t.peerHintSubmit}
+                    </button>
+                  </form>
+                  {tipMsg && <p className="text-[11px] text-[#bce5cc]">{tipMsg}</p>}
+                </>
+              ) : (
+                <p className="text-[#c4d5ca]">{t.peerHintsLocked}</p>
+              )}
+            </div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -425,6 +527,8 @@ export default function Classroom({
   const [lectureMeta, setLectureMeta] = useState<LectureOut | null>(null)
   const [activePoll, setActivePoll] = useState<PollOut | null>(null)
   const [livePollPush, setLivePollPush] = useState(0)
+  const [peerHints, setPeerHints] = useState<PeerHintListResponse | null>(null)
+  const [visionOccluded, setVisionOccluded] = useState(false)
   const htmlVideoRef = useRef<HTMLVideoElement>(null)
 
   const [time, setTime] = useState(retainedTime ?? 872)
@@ -460,8 +564,34 @@ export default function Classroom({
     enabled: telemetryEnabled,
     isPlaying: playing && mode === 'Recorded',
     cameraActive: camActive,
-    occludedFlag: mode === 'Live Class' && covered,
+    occludedFlag: (mode === 'Live Class' && covered) || (mode === 'Recorded' && camera && visionOccluded),
   })
+
+  const activeHelpLang: HelpLang = lang === 'off' ? 'en' : lang
+  const ht = helpCopy[activeHelpLang]
+
+  useEffect(() => {
+    let ignore = false
+    void fetchPeerHints(lectureId, chapter).then(res => {
+      if (!ignore && res) setPeerHints(res)
+    }).catch(() => null)
+    return () => { ignore = true }
+  }, [lectureId, chapter])
+
+  async function handleSubmitPeerHint(hintText: string) {
+    try {
+      const created = await submitPeerHint(lectureId, {
+        chapter_index: chapter,
+        concept_id: current.short,
+        hint_text: hintText,
+      })
+      if (created) {
+        setPeerHints(prev => prev ? { ...prev, hints: [created, ...prev.hints] } : prev)
+      }
+    } catch {
+      // Student needs confidence >= 3 on a check before submitting peer hint
+    }
+  }
 
   useEffect(() => {
     if (!researchMode) {
@@ -699,7 +829,11 @@ export default function Classroom({
                 <AnimatePresence mode="wait" initial={false}><motion.h2 key={current.title} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={spring} className="mt-1.5 text-[clamp(1.15rem,4.1vw,3.45rem)] font-semibold leading-[0.98] tracking-[-0.06em] sm:mt-3">{current.title}</motion.h2></AnimatePresence>
                 <p className="mt-4 hidden text-sm font-medium text-[#c4d5ca] sm:block">A closer look at chance.</p>
               </div>
-              <Camera on={camera} change={setCamera} />
+              <Camera
+                on={camera}
+                change={setCamera}
+                onVisionUpdate={(_score, occ) => setVisionOccluded(occ)}
+              />
               {lang !== 'off' && <p aria-live="polite" lang={lang} className={`absolute right-3 bottom-2 left-3 mx-auto w-fit max-w-[calc(100%_-_1.5rem)] rounded-lg bg-[#191c1e] px-2.5 py-1.5 text-center text-sm font-medium leading-snug text-white sm:bottom-4 sm:px-4 sm:py-2 ${lang === 'kn' ? 'font-kannada' : lang === 'hi' ? 'font-hindi' : ''}`}>{current[lang]}</p>}
             </div>
             <div className="px-2 pt-2 sm:px-3">
@@ -735,7 +869,7 @@ export default function Classroom({
                 </div>
               </div>
               <div className="flex flex-wrap gap-2 border-t border-[#404944] pt-2 pb-1">
-                <button type="button" className={`${clay} grow rounded-full sm:grow-0 sm:px-5`} onClick={() => handleTapLost(chapter)}><Flag size={16}/> I’m Lost</button>
+                <button type="button" className={`${clay} grow rounded-full sm:grow-0 sm:px-5`} onClick={() => handleTapLost(chapter)}><Flag size={16}/> {ht.imLost}</button>
                 <button type="button" className={`${button} grow rounded-full border border-[#59665d] text-[#e4ede7] hover:bg-[#303b35] sm:hidden`} onClick={jumpToCheck}><Clock3 size={16}/> 20s Check</button>
                 <div className="hidden min-h-11 items-center gap-2 px-2 text-sm text-[#c3d8c9] sm:flex"><BookOpen size={15}/> {current.short}</div>
               </div>
@@ -750,11 +884,14 @@ export default function Classroom({
             onSnooze={() => { const stamp = Date.now(); setNow(stamp); setSnoozed(stamp + 120000); setRewinds(0); setExpanded(false) }}
             help={help}
             chooseHelp={chooseHelp}
-            chapterEn={current.en}
+            chapterText={current[activeHelpLang]}
             left={left}
             onResumeBreak={() => { setBreakUntil(0); setHelp(null); if (time >= duration) setTime(0); setPlaying(true) }}
             recoveryChoice={recoveryChoice}
             onAnswerRecovery={handleAnswerRecovery}
+            helpLang={activeHelpLang}
+            peerHints={peerHints}
+            onSubmitPeerHint={handleSubmitPeerHint}
           />
           <section aria-label="Lecture chapters" className={`${panel} flex flex-wrap gap-1 p-2`}>
             {chapters.map((c, i) => <button type="button" key={c.at} aria-pressed={i === chapter} className={`${button} grow justify-start gap-1.5 px-2 ${i === chapter ? 'bg-[#eaf2ed] text-sage' : 'text-muted hover:bg-[#f1f4f0]'}`} onClick={() => seek(c.at)}><span className="font-mono text-xs tabular-nums">{clock(c.at)}</span>{c.short}</button>)}
@@ -981,11 +1118,14 @@ export default function Classroom({
             onSnooze={() => { const stamp = Date.now(); setNow(stamp); setSnoozed(stamp + 120000); setExpanded(false) }}
             help={help}
             chooseHelp={chooseHelp}
-            chapterEn={chapters[2].en}
+            chapterText={chapters[2][activeHelpLang]}
             left={left}
             onResumeBreak={() => { setBreakUntil(0); setHelp(null) }}
             recoveryChoice={recoveryChoice}
             onAnswerRecovery={handleAnswerRecovery}
+            helpLang={activeHelpLang}
+            peerHints={peerHints}
+            onSubmitPeerHint={handleSubmitPeerHint}
           />
 
           <ClassMapCard synthetic={synthetic} />

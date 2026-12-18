@@ -597,6 +597,24 @@ export async function evaluateTeachBack(payload: {
   )
 }
 
+export interface PeerHintOut {
+  id: string
+  lecture_id: string
+  chapter_index: number
+  concept_id?: string | null
+  hint_text: string
+  created_at: string
+}
+
+export interface PeerHintListResponse {
+  lecture_id: string
+  chapter_index: number
+  unlocked: boolean
+  distinct_lost_students: number
+  min_privacy_group_size: number
+  hints: PeerHintOut[]
+}
+
 export async function fetchLectures(): Promise<LectureOut[] | null> {
   return safeRequest<LectureOut[] | null>('/api/lectures', { method: 'GET' }, null)
 }
@@ -628,6 +646,28 @@ export async function joinLecture(joinCode: string): Promise<JoinLectureResponse
   return safeRequest<JoinLectureResponse | null>(
     '/api/lectures/join',
     { method: 'POST', body: JSON.stringify({ join_code: joinCode }) },
+    null,
+  )
+}
+
+export async function fetchPeerHints(
+  lectureId: string,
+  chapterIndex: number,
+): Promise<PeerHintListResponse | null> {
+  return safeRequest<PeerHintListResponse | null>(
+    `/api/lectures/${encodeURIComponent(lectureId)}/peer-hints?chapter_index=${encodeURIComponent(String(chapterIndex))}`,
+    { method: 'GET' },
+    null,
+  )
+}
+
+export async function submitPeerHint(
+  lectureId: string,
+  payload: { chapter_index: number; concept_id?: string; hint_text: string },
+): Promise<PeerHintOut | null> {
+  return safeRequest<PeerHintOut | null>(
+    `/api/lectures/${encodeURIComponent(lectureId)}/peer-hints`,
+    { method: 'POST', body: JSON.stringify(payload) },
     null,
   )
 }

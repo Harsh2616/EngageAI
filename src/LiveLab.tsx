@@ -1,21 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { EyeOff, FlaskConical, RefreshCw, ShieldCheck, User, Video, VideoOff } from 'lucide-react'
+import { useOnDeviceVision } from './hooks/useOnDeviceVision'
 import { button, Dialog, mono, PageHeading, panel, soft } from './studio-ui'
 import { getActiveStudentId, ingestWindow, type IngestWindowResponse } from './services/api'
 
 const edgeOptions = ['Normal', 'Camera Denied', 'Face Covered / Poor Light', 'Reconnecting'] as const
 type EdgeState = typeof edgeOptions[number]
-
-const recentWindows = [
-  { height: 38, tone: '#386756', opacity: 0.45 },
-  { height: 42, tone: '#386756', opacity: 0.55 },
-  { height: 34, tone: '#825100', opacity: 0.6 },
-  { height: 40, tone: '#386756', opacity: 0.65 },
-  { height: 46, tone: '#386756', opacity: 0.75 },
-  { height: 44, tone: '#386756', opacity: 0.85 },
-  { height: 48, tone: '#386756', opacity: 0.9 },
-  { height: 50, tone: '#386756', opacity: 1 },
-] as const
 
 const experimentLadder = [
   { step: 'E1 · Playback Telemetry Only', f1: '0.68 F1', active: false },
@@ -48,27 +38,55 @@ export default function LiveLab() {
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [stream, setStream] = useState<MediaStream | null>(null)
   const [reconciled, setReconciled] = useState<IngestWindowResponse | null>(null)
+  const [reconciledHistory, setReconciledHistory] = useState<IngestWindowResponse[]>([])
   const videoRef = useRef<HTMLVideoElement>(null)
   const requestRef = useRef(0)
 
-  const emitScalarWindow = useCallback((currentEdge: EdgeState, isSynthetic: boolean, hasStream: boolean) => {
-    if (!hasStream && !isSynthetic) return
-    const cameraAvailable = currentEdge === 'Normal'
-    const occluded = currentEdge === 'Face Covered / Poor Light'
-    void ingestWindow({
-      student_id: getActiveStudentId(),
-      lecture_id: 'lec-cs204-12',
-      chapter_index: 2,
-      mode: 'Live Class',
-      visual_score: cameraAvailable ? 0.84 : occluded ? 0.16 : null,
-      playback_score: 0.87,
-      interaction_score: 0.80,
-      camera_active: hasStream && cameraAvailable && !isSynthetic,
-      occluded_flag: occluded,
-    }).then(res => {
-      if (res) setReconciled(res)
-    }).catch(() => null)
-  }, [])
+  const vision = useOnDeviceVision({
+    enabled: stream !== null && !synthetic && edge === 'Normal',
+    stream,
+    videoElement: videoRef.current,
+  })
+
+  const emitScalarWindow = useCallback(
+    (
+      currentEdge: EdgeState,
+      isSynthetic: boolean,
+      hasStream: boolean,
+      liveVisualScore?: number | null,
+      liveOccluded?: boolean,
+    ) => {
+      if (!hasStream && !isSynthetic) return
+      const occluded = Boolean(liveOccluded) || currentEdge === 'Face Covered / Poor Light'
+      const cameraAvailable = currentEdge === 'Normal' && !occluded
+      const visualVal = occluded
+        ? 0.16
+        : liveVisualScore !== null && liveVisualScore !== undefined
+          ? liveVisualScore
+          : cameraAvailable
+            ? 0.84
+            : null
+      void ingestWindow({
+        student_id: getActiveStudentId(),
+        lecture_id: 'lec-cs204-12',
+        chapter_index: 2,
+        mode: 'Live Class',
+        visual_score: visualVal,
+        playback_score: 0.87,
+        interaction_score: 0.80,
+        camera_active: hasStream && cameraAvailable && !isSynthetic,
+        occluded_flag: occluded,
+      })
+        .then(res => {
+          if (res) {
+            setReconciled(res)
+            setReconciledHistory(prev => [...prev.slice(-7), res])
+          }
+        })
+        .catch(() => null)
+    },
+    [],
+  )
 
   useEffect(() => {
     const id = window.setInterval(() => setTimer(t => (t === 1 ? 10 : t - 1)), 1000)
@@ -80,9 +98,15 @@ export default function LiveLab() {
 
   useEffect(() => {
     if (timer === 10 && (stream !== null || synthetic)) {
-      emitScalarWindow(edge, synthetic, stream !== null)
+      emitScalarWindow(
+        edge,
+        synthetic,
+        stream !== null,
+        vision.status === 'active' ? vision.visualScore : null,
+        vision.status === 'active' ? vision.occludedFlag : false,
+      )
     }
-  }, [timer, stream, synthetic, edge, emitScalarWindow])
+  }, [timer, stream, synthetic, edge, emitScalarWindow, vision.status, vision.visualScore, vision.occludedFlag])
 
   useEffect(() => {
     const node = videoRef.current
@@ -142,12 +166,14 @@ export default function LiveLab() {
     if (synthetic || stream !== null) emitScalarWindow(next, synthetic, next === 'Normal' && stream !== null)
   }
 
-  const clear = edge === 'Normal'
-  const visual = reconciled ? reconciled.visual_contribution : clear ? 0.42 : edge === 'Face Covered / Poor Light' ? 0.08 : 0
+  const effectiveOccluded =
+    edge === 'Face Covered / Poor Light' || (vision.status === 'active' && vision.occludedFlag)
+  const clear = edge === 'Normal' && !effectiveOccluded
+  const visual = reconciled ? reconciled.visual_contribution : clear ? 0.42 : effectiveOccluded ? 0.0 : 0
   const playback = reconciled ? reconciled.playback_contribution : 0.26
   const interaction = reconciled ? reconciled.interaction_contribution : 0.16
   const score = reconciled ? reconciled.total_score : visual + playback + interaction
-  const confidence = reconciled ? reconciled.confidence : clear ? 94 : edge === 'Face Covered / Poor Light' ? 18 : 0
+  const confidence = reconciled ? reconciled.confidence : clear ? 94 : effectiveOccluded ? 58 : 0
 
   return (
     <div className="space-y-5">
@@ -266,7 +292,13 @@ export default function LiveLab() {
               >
                 <div className="flex w-full items-center justify-between font-mono text-[11px] uppercase text-[#bac9c0]">
                   <span>Face Frame</span>
-                  <span className="tabular-nums">{clear ? '98%' : '—'}</span>
+                  <span className="tabular-nums">
+                    {vision.status === 'active'
+                      ? `${Math.round(vision.facePresentRatio * 100)}%`
+                      : clear
+                        ? '98%'
+                        : '—'}
+                  </span>
                 </div>
                 <span className="text-[#bac9c0]">
                   {clear ? <User size={40} /> : <VideoOff size={36} />}
@@ -284,11 +316,24 @@ export default function LiveLab() {
 
           <div className="grid gap-3 sm:grid-cols-3">
             {[
-              { label: 'Gaze', value: clear ? 'Center' : 'Unavailable', hint: 'Center / Left / Right / Away' },
-              { label: 'Head Pose', value: clear ? '-2° · +1° · 0°' : '—', hint: 'Yaw · Pitch · Roll' },
+              {
+                label: 'Gaze',
+                value: vision.status === 'active' ? vision.gazeProxy : clear ? 'Center' : 'Unavailable',
+                hint: 'Center / Left / Right / Away',
+              },
+              {
+                label: 'Head Pose',
+                value:
+                  vision.status === 'active'
+                    ? `${vision.yawDeg}° · ${vision.pitchDeg}° · 0°`
+                    : clear
+                      ? '-2° · +1° · 0°'
+                      : '—',
+                hint: 'Yaw · Pitch · Roll',
+              },
               {
                 label: 'Signal Quality',
-                value: clear ? 'Clear' : edge === 'Face Covered / Poor Light' ? 'Occluded — Paused' : 'Unavailable',
+                value: clear ? 'Clear' : effectiveOccluded ? 'Occluded — Paused' : 'Unavailable',
                 hint: 'Clear vs Occluded',
               },
             ].map(item => (
@@ -302,7 +347,15 @@ export default function LiveLab() {
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#363f3d] pt-3">
             <span className="text-sm text-[#d0d9d3]">
-              {stream ? 'Local preview · sample metrics' : synthetic ? 'Synthetic stream · camera off' : 'Sample signals · camera off'}
+              {vision.notice
+                ? vision.notice
+                : vision.status === 'active'
+                  ? `MediaPipe WASM active · face presence ${Math.round(vision.facePresentRatio * 100)}%`
+                  : stream
+                    ? 'Local preview · loading MediaPipe WASM'
+                    : synthetic
+                      ? 'Synthetic stream · camera off'
+                      : 'Sample signals · camera off'}
             </span>
             {!synthetic && (
               stream ? (
@@ -393,22 +446,34 @@ export default function LiveLab() {
             <section className={`${panel} flex flex-col justify-between gap-3 p-5`}>
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-base font-semibold text-ink">Recent 10s Windows</h2>
-                <span className="text-xs tabular-nums text-muted">Last 80s</span>
+                <span className="text-xs tabular-nums text-muted">
+                  {reconciledHistory.length ? `${reconciledHistory.length} live window(s)` : 'Awaiting live windows'}
+                </span>
               </div>
-              <svg viewBox="0 0 220 64" className="h-16 w-full" role="img" aria-label="Eight sample 10-second engagement windows">
-                {recentWindows.map((bar, i) => (
-                  <rect
-                    key={i}
-                    x={4 + i * 28}
-                    y={60 - bar.height}
-                    width="18"
-                    height={bar.height}
-                    rx="4"
-                    fill={bar.tone}
-                    fillOpacity={bar.opacity}
-                  />
-                ))}
-              </svg>
+              {reconciledHistory.length > 0 ? (
+                <svg viewBox="0 0 220 64" className="h-16 w-full" role="img" aria-label={`Rolling chart of ${reconciledHistory.length} ingested 10-second windows`}>
+                  {reconciledHistory.map((item, i) => {
+                    const h = Math.max(8, Math.round(item.total_score * 52))
+                    const tone = item.compass_state === 'Drifting' || item.compass_state === 'Needs Check-In' ? '#9a4023' : item.compass_state === 'Stuck but Trying' ? '#825100' : '#386756'
+                    return (
+                      <rect
+                        key={item.window_id}
+                        x={4 + i * 28}
+                        y={60 - h}
+                        width="18"
+                        height={h}
+                        rx="4"
+                        fill={tone}
+                        fillOpacity={0.45 + ((i + 1) / Math.max(1, reconciledHistory.length)) * 0.55}
+                      />
+                    )
+                  })}
+                </svg>
+              ) : (
+                <p className="flex h-16 items-center justify-center rounded-xl border border-dashed border-line text-xs text-muted">
+                  Enable camera or Synthetic Demo to plot live 10s scores.
+                </p>
+              )}
             </section>
           </div>
         </div>
@@ -420,7 +485,7 @@ export default function LiveLab() {
             <section className="rounded-xl border border-[#cfe0d3] bg-[#eaf2ed] p-4 text-sage">
               <p className="font-semibold">Local-only processing</p>
               <p className="mt-1 leading-relaxed">
-                The camera button requests an optional, on-device preview only. Zero raw video frames are saved or transmitted. All gaze, posture, confidence, and engagement values here are simulated, even when your camera is on.
+                The camera button runs MediaPipe FaceLandmarker strictly in browser WebAssembly. Every frame is discarded immediately in memory—zero raw video frames are saved or transmitted; only transient scalar gaze, pose, and occlusion flags leave the device.
               </p>
             </section>
 
