@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowRight, BookOpen, Clock3, EyeOff, LockKeyhole, ShieldCheck, Trash2, Users, VideoOff } from 'lucide-react'
 import { clay, Dialog, mono, PageHeading, panel, roles, soft, Toggle, type Preferences, type Role } from './studio-ui'
+import { deleteAllStudentData, fetchConsent, getActiveStudentId, saveConsent } from './services/api'
 
 const never = [
   { icon: VideoOff, title: 'Camera or microphone recordings', note: 'Self-study camera is off by default. If enabled, it is a local preview only.' },
@@ -21,13 +22,42 @@ export default function PrivacyStudio({ role, preferences, change, clear }: { ro
   const [deleting, setDeleting] = useState(false)
   const [notice, setNotice] = useState('')
   const [previewRole, setPreviewRole] = useState<Role>(role)
+  const [cameraCues, setCameraCues] = useState(false)
+
+  useEffect(() => {
+    let ignore = false
+    void fetchConsent(getActiveStudentId()).then(remote => {
+      if (ignore || !remote) return
+      setCameraCues(remote.optional_camera_cues)
+      change({
+        remember: remote.compass_playback_checks,
+        answers: remote.anonymous_class_map,
+        days: Math.min(30, Math.max(1, remote.retention_days)),
+      })
+    })
+    return () => { ignore = true }
+    // Hydrate once on mount from backend consent store if available
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  function updatePreferences(next: Preferences) {
+    setNotice('')
+    change(next)
+    void saveConsent({
+      student_id: getActiveStudentId(),
+      compass_playback_checks: next.remember,
+      anonymous_class_map: next.answers,
+      optional_camera_cues: cameraCues,
+      retention_days: next.days,
+    })
+  }
   return <>
     <PageHeading index="05 / Privacy & Admin" title="Your learning stays yours." subtitle="Choose what this tab holds onto. Everything else stays off." action={<span className="inline-flex items-center gap-2 rounded-full border border-[#d7e5db] bg-[#edf4ee] px-3 py-2 text-sm font-medium text-sage"><ShieldCheck size={17}/> Private by design</span>} />
     <div className="grid items-stretch gap-5 md:grid-cols-2">
       <section className={`${panel} overflow-hidden`} aria-labelledby="record-title">
         <div className="bg-[#eaf2ed] p-4 text-sage sm:p-5"><div className={`${mono} flex items-center gap-2`}><ShieldCheck size={17}/> You decide</div><h2 id="record-title" className="mt-1 text-2xl font-semibold tracking-[-0.04em]">What We Record</h2><p className="mt-1 text-sm">Optional, and only held in this tab.</p></div>
         <div className="divide-y divide-line px-4 sm:px-5">
-          {([{ key: 'remember', title: 'Remember lesson position', note: 'Pick up from the same timestamp when you reopen Classroom in this tab.' }, { key: 'answers', title: 'Keep practice answers', note: 'Keep your check and teach-back for this tab only. Teachers never see them.' }] as const).map(item => <div key={item.key} className="flex items-center justify-between gap-3 py-3"><div><h3 className="text-sm font-semibold">{item.title}</h3><p className="mt-1 text-sm leading-relaxed text-muted">{item.note}</p></div><Toggle checked={preferences[item.key]} label={item.title} change={value => { setNotice(''); change({ ...preferences, [item.key]: value }) }} /></div>)}
+          {([{ key: 'remember', title: 'Remember lesson position', note: 'Pick up from the same timestamp when you reopen Classroom in this tab.' }, { key: 'answers', title: 'Keep practice answers', note: 'Keep your check and teach-back for this tab only. Teachers never see them.' }] as const).map(item => <div key={item.key} className="flex items-center justify-between gap-3 py-3"><div><h3 className="text-sm font-semibold">{item.title}</h3><p className="mt-1 text-sm leading-relaxed text-muted">{item.note}</p></div><Toggle checked={preferences[item.key]} label={item.title} change={value => { updatePreferences({ ...preferences, [item.key]: value }) }} /></div>)}
         </div>
       </section>
       <section className={`${panel} overflow-hidden`} aria-labelledby="never-title">
@@ -39,7 +69,7 @@ export default function PrivacyStudio({ role, preferences, change, clear }: { ro
       <div>
         <p className={`${mono} flex items-center gap-2 text-[#c6dfcf]`}><Clock3 size={16}/> Data lifetime</p>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2"><label htmlFor="retention" className="text-xl font-semibold tracking-[-0.03em]">Auto-delete after</label><output htmlFor="retention" className="rounded-full border border-[#718278] px-3 py-1.5 font-mono text-sm tabular-nums text-[#d7ecde]">{preferences.days} days</output></div>
-        <input value={preferences.days} min={1} max={30} onChange={event => { setNotice(''); change({ ...preferences, days: Number(event.target.value) }) }} id="retention" type="range" aria-valuetext={`${preferences.days} days`} className="block h-11 w-full accent-[#bce5cc]" />
+        <input value={preferences.days} min={1} max={30} onChange={event => { updatePreferences({ ...preferences, days: Number(event.target.value) }) }} id="retention" type="range" aria-valuetext={`${preferences.days} days`} className="block h-11 w-full accent-[#bce5cc]" />
         <div className="flex justify-between text-sm text-[#d5e1d9]"><span>1 day</span><span>30 days</span></div>
         <p className="mt-3 text-sm leading-relaxed text-[#d5e1d9]">This is a policy preview. The demo clears when you close or reload the tab, regardless of the slider.</p>
       </div>
@@ -64,7 +94,7 @@ export default function PrivacyStudio({ role, preferences, change, clear }: { ro
     </div>
     {deleting && <Dialog title="Delete all data in this tab?" close={() => setDeleting(false)}>
       <p className="leading-relaxed text-muted">This removes your Companion session, saved lesson position, practice answers, and preferences. The public sample lesson and sample class summary will still be available.</p>
-      <div className="mt-5 flex flex-wrap gap-2"><button type="button" className={soft} onClick={() => setDeleting(false)}>Cancel</button><button type="button" className={clay} onClick={() => { clear(); setDeleting(false); setNotice('All data in this tab was cleared.') }}><Trash2 size={16}/> Delete all data</button></div>
+      <div className="mt-5 flex flex-wrap gap-2"><button type="button" className={soft} onClick={() => setDeleting(false)}>Cancel</button><button type="button" className={clay} onClick={() => { void deleteAllStudentData(getActiveStudentId()); setCameraCues(false); clear(); setDeleting(false); setNotice('All data in this tab was cleared.') }}><Trash2 size={16}/> Delete all data</button></div>
     </Dialog>}
   </>
 }

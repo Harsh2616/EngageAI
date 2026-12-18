@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ArrowLeft, ArrowRight, GraduationCap, Presentation, ShieldCheck } from 'lucide-react'
 import { dark, mono, panel, type Role } from './studio-ui'
+import { getActiveStudentId, loginWithConsent, saveConsent } from './services/api'
 
 export type ConsentPrefs = [boolean, boolean, boolean]
 export const defaultConsentPrefs: ConsentPrefs = [false, false, false]
@@ -40,6 +41,12 @@ const demoRoles = [
 
 const field = 'mt-1.5 block min-h-11 w-full rounded-xl border border-line bg-white px-3.5 py-2.5 text-sm text-ink placeholder:text-muted'
 
+const demoCredentials: Record<Role, { email: string; user_name: string; student_id: string }> = {
+  Student: { email: 'aarav.mehta@university.edu', user_name: 'Aarav Mehta', student_id: 'stu-aarav' },
+  Teacher: { email: 'kavita.rao@university.edu', user_name: 'Dr. Kavita Rao', student_id: 'tea-kavita' },
+  Admin: { email: 'neha.kulkarni@university.edu', user_name: 'Neha Kulkarni', student_id: 'adm-neha' },
+}
+
 export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
   prefs: ConsentPrefs
   onTogglePref: (index: number, checked: boolean) => void
@@ -48,6 +55,36 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
 }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+
+  async function handleDemoRole(role: Role) {
+    const creds = demoCredentials[role]
+    await loginWithConsent({
+      email: creds.email,
+      role,
+      user_name: creds.user_name,
+      student_id: creds.student_id,
+      compass_playback_checks: prefs[0],
+      anonymous_class_map: prefs[1],
+      optional_camera_cues: prefs[2],
+    })
+    onEnter(role)
+  }
+
+  function handleConsentToggle(index: number, checked: boolean) {
+    onTogglePref(index, checked)
+    const next: ConsentPrefs = [
+      index === 0 ? checked : prefs[0],
+      index === 1 ? checked : prefs[1],
+      index === 2 ? checked : prefs[2],
+    ]
+    void saveConsent({
+      student_id: getActiveStudentId(),
+      compass_playback_checks: next[0],
+      anonymous_class_map: next[1],
+      optional_camera_cues: next[2],
+      retention_days: 30,
+    })
+  }
 
   return (
     <main className="grid min-h-screen grid-cols-1 lg:grid-cols-2">
@@ -88,7 +125,7 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
                 <button
                   key={title}
                   type="button"
-                  onClick={() => onEnter(role)}
+                  onClick={() => { void handleDemoRole(role) }}
                   className={`${panel} flex min-h-11 w-full items-center justify-between gap-4 p-4 text-left transition-colors hover:bg-[#f3f5f2]`}
                 >
                   <span className="flex min-w-0 items-center gap-3.5">
@@ -114,8 +151,15 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
 
       <section className="flex items-center justify-center bg-[#f3f5f2] px-4 py-10 sm:px-8 lg:px-14 lg:py-14">
         <form
-          onSubmit={event => {
+          onSubmit={async event => {
             event.preventDefault()
+            await loginWithConsent({
+              email: email.trim() || 'you@university.edu',
+              role: 'Student',
+              compass_playback_checks: prefs[0],
+              anonymous_class_map: prefs[1],
+              optional_camera_cues: prefs[2],
+            })
             onEnter('Student')
           }}
           className={`${panel} w-full max-w-lg space-y-5 p-6 shadow-[0_14px_34px_-24px_#191c1e2e] sm:p-8`}
@@ -163,7 +207,7 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
                 <input
                   type="checkbox"
                   checked={prefs[index]}
-                  onChange={event => onTogglePref(index, event.target.checked)}
+                  onChange={event => handleConsentToggle(index, event.target.checked)}
                   className="mt-0.5 size-4 shrink-0 accent-sage"
                 />
                 <span>{label}</span>

@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ChevronDown, ShieldCheck, UserX } from 'lucide-react'
 import { clay, dark, Dialog, PageHeading, panel, soft } from './studio-ui'
+import { connectAdminLms, fetchAdminSessions, fetchHealth, signOutAdminSession } from './services/api'
 
 const healthChecks = [
   { title: 'Server', status: 'Operational · 99.98% uptime' },
@@ -19,16 +20,44 @@ const sessionRows = [
 
 const lmsProviders = ['Moodle (LTI 1.3)', 'Canvas (LTI 1.3)', 'Blackboard Learn (LTI 1.3)'] as const
 
+type SessionRow = { id?: string; name: string; role: string; started: string; active?: boolean }
+
 export default function AdminStudio({ ended, onEndSession }: {
   ended: string[]
   onEndSession: (name: string) => void
 }) {
-  const [confirmUser, setConfirmUser] = useState<string | null>(null)
+  const [confirmRow, setConfirmRow] = useState<SessionRow | null>(null)
+  const [healthRows, setHealthRows] = useState<{ title: string; status: string }[]>(() => [...healthChecks])
+  const [rows, setRows] = useState<SessionRow[]>(() =>
+    sessionRows.map(r => ({ name: r.name, role: r.role, started: r.started }))
+  )
   const [provider, setProvider] = useState<string>(lmsProviders[0])
   const [url, setUrl] = useState('https://lms.university.edu/lti')
   const [connected, setConnected] = useState(false)
 
-  const activeCount = sessionRows.length - ended.length
+  useEffect(() => {
+    let ignore = false
+    void Promise.all([fetchHealth(), fetchAdminSessions()]).then(([health, sessions]) => {
+      if (ignore) return
+      if (health?.components?.length) {
+        setHealthRows(health.components.map(c => ({ title: c.title, status: c.status })))
+      }
+      if (sessions?.length) {
+        setRows(
+          sessions.map(s => ({
+            id: s.id,
+            name: s.user_name,
+            role: s.role,
+            started: new Date(s.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            active: s.active,
+          })),
+        )
+      }
+    })
+    return () => { ignore = true }
+  }, [])
+
+  const activeCount = rows.filter(r => r.active !== false && !ended.includes(r.name)).length
 
   return (
     <div className="space-y-6">
@@ -47,7 +76,7 @@ export default function AdminStudio({ ended, onEndSession }: {
         aria-label="System Health"
         className={`${panel} grid divide-y divide-line sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4`}
       >
-        {healthChecks.map(({ title, status }) => (
+        {healthRows.map(({ title, status }) => (
           <div key={title} className="flex items-center gap-3 p-5">
             <span className="size-2.5 shrink-0 rounded-full bg-sage" aria-hidden="true" />
             <div>
@@ -81,13 +110,13 @@ export default function AdminStudio({ ended, onEndSession }: {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {sessionRows.map(({ name, role, started }) => {
-                const signedOut = ended.includes(name)
+              {rows.map(row => {
+                const signedOut = row.active === false || ended.includes(row.name)
                 return (
-                  <tr key={name} className="hover:bg-[#f9faf8]">
-                    <th scope="row" className="px-4 py-3 text-sm font-semibold text-ink sm:px-6">{name}</th>
-                    <td className="px-4 py-3 text-sm text-muted sm:px-6">{role}</td>
-                    <td className="px-4 py-3 text-sm tabular-nums text-muted sm:px-6">{started}</td>
+                  <tr key={row.id ?? row.name} className="hover:bg-[#f9faf8]">
+                    <th scope="row" className="px-4 py-3 text-sm font-semibold text-ink sm:px-6">{row.name}</th>
+                    <td className="px-4 py-3 text-sm text-muted sm:px-6">{row.role}</td>
+                    <td className="px-4 py-3 text-sm tabular-nums text-muted sm:px-6">{row.started}</td>
                     <td className="px-4 py-3 sm:px-6">
                       <span
                         className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${
@@ -101,8 +130,8 @@ export default function AdminStudio({ ended, onEndSession }: {
                       <button
                         type="button"
                         disabled={signedOut}
-                        onClick={() => setConfirmUser(name)}
-                        aria-label={`Sign out session for ${name}`}
+                        onClick={() => setConfirmRow(row)}
+                        aria-label={`Sign out session for ${row.name}`}
                         className={`${soft} min-h-10 px-3 py-1.5 text-xs hover:border-[#e3b9ab] hover:bg-[#fcece7] hover:text-clay disabled:pointer-events-none disabled:opacity-50`}
                       >
                         {signedOut ? 'Ended' : 'Sign Out Session'}
@@ -136,7 +165,11 @@ export default function AdminStudio({ ended, onEndSession }: {
         <form
           onSubmit={event => {
             event.preventDefault()
-            setConnected(value => !value)
+            const nextConnected = !connected
+            setConnected(nextConnected)
+            void connectAdminLms({ provider, endpoint_url: url, connected: nextConnected }).then(res => {
+              if (res) setConnected(res.connected)
+            })
           }}
           className="flex flex-wrap items-center gap-2.5"
         >
@@ -181,22 +214,27 @@ export default function AdminStudio({ ended, onEndSession }: {
         )}
       </section>
 
-      {confirmUser && (
-        <Dialog title="Sign out session?" close={() => setConfirmUser(null)}>
+      {confirmRow && (
+        <Dialog title="Sign out session?" close={() => setConfirmRow(null)}>
           <div className="space-y-4">
             <p className="text-sm leading-relaxed text-muted">
-              End the sample session for <strong className="font-semibold text-ink">{confirmUser}</strong>? This only updates this preview tab and does not affect any real account.
+              End the sample session for <strong className="font-semibold text-ink">{confirmRow.name}</strong>? This only updates this preview tab and does not affect any real account.
             </p>
             <div className="flex flex-wrap justify-end gap-2 border-t border-line pt-4">
-              <button type="button" className={soft} onClick={() => setConfirmUser(null)}>
+              <button type="button" className={soft} onClick={() => setConfirmRow(null)}>
                 Cancel
               </button>
               <button
                 type="button"
                 className={clay}
                 onClick={() => {
-                  onEndSession(confirmUser)
-                  setConfirmUser(null)
+                  const target = confirmRow
+                  setConfirmRow(null)
+                  onEndSession(target.name)
+                  setRows(prev => prev.map(r => (r.id === target.id || r.name === target.name ? { ...r, active: false } : r)))
+                  if (target.id) {
+                    void signOutAdminSession(target.id)
+                  }
                 }}
               >
                 <UserX size={16} /> Sign Out Session
