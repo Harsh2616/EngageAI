@@ -9,10 +9,11 @@ import {
 import Classroom, { noAnswers, type LessonAnswers } from './Classroom'
 import TeacherStudio from './TeacherStudio'
 import PrivacyStudio from './PrivacyStudio'
+import AdminStudio from './AdminStudio'
 import LoginStudio, { defaultConsentPrefs, type ConsentPrefs } from './LoginStudio'
 import { defaults, roles, type Preferences, type Role } from './studio-ui'
 
-const views = ['Home', 'Companion', 'Classroom', 'Teacher', 'Privacy'] as const
+const views = ['Home', 'Companion', 'Classroom', 'Teacher', 'Privacy', 'Admin'] as const
 type View = typeof views[number] | 'Login'
 const spring = { type: 'spring', stiffness: 235, damping: 27 } as const
 const mono = 'font-mono text-xs font-medium tracking-[0.1em] uppercase'
@@ -399,6 +400,7 @@ export default function App() {
   const [shared, setShared] = useState(false)
   const [research, setResearch] = useState(false)
   const [consentPrefs, setConsentPrefs] = useState<ConsentPrefs>(defaultConsentPrefs)
+  const [endedSessions, setEndedSessions] = useState<string[]>([])
   const main = useRef<HTMLElement>(null)
   const signal = corrections[point] ?? concepts[point].signal
   const changeSignal = (i: number) => setCorrections(values => ({ ...values, [point]: i }))
@@ -407,7 +409,7 @@ export default function App() {
   }
   function clearAll() {
     clearSession()
-    setPreferences(defaults); saveTime(null); saveAnswers(noAnswers); setBroadcast(0); setPreview(0); setLow(false); setCourse(0); setResearch(false); setConsentPrefs(defaultConsentPrefs)
+    setPreferences(defaults); saveTime(null); saveAnswers(noAnswers); setBroadcast(0); setPreview(0); setLow(false); setCourse(0); setResearch(false); setConsentPrefs(defaultConsentPrefs); setEndedSessions([])
   }
   function changePreferences(next: Preferences) {
     setPreferences(next)
@@ -422,7 +424,7 @@ export default function App() {
   function enterRole(next: Role | 'Login') {
     if (next === 'Login') { go('Login'); return }
     setRole(next)
-    go(next === 'Student' ? 'Companion' : next === 'Teacher' ? 'Teacher' : 'Privacy')
+    go(next === 'Student' ? 'Companion' : next === 'Teacher' ? 'Teacher' : 'Admin')
   }
   return <MotionConfig reducedMotion={low ? 'always' : 'user'}>
     {view === 'Login' ? <LoginStudio prefs={consentPrefs} onTogglePref={(index, checked) => setConsentPrefs(prev => prev.map((v, i) => i === index ? checked : v) as ConsentPrefs)} onEnter={enterRole} onHome={() => go('Home')} /> : <div className="min-h-screen">
@@ -434,7 +436,8 @@ export default function App() {
               <Companion active={active} deleted={deleted} setActive={setActive} restart={() => { setDeleted(false); setActive(true); setPoint(2) }} low={low} point={point} signal={signal} corrections={corrections} choose={setPoint} changeSignal={changeSignal} open={setModal} reviewed={reviewed} course={course} setCourse={setCourse} shared={shared} setShared={setShared} research={research} setResearch={setResearch} /> :
               view === 'Classroom' ? <Classroom broadcast={broadcast} preferences={preferences} retainedTime={retainedTime} saveTime={saveTime} retainedAnswers={retainedAnswers} saveAnswers={saveAnswers} lost={chapter => {
                 setPoint(chapter); setCorrections(values => ({ ...values, [chapter]: 1 })); setDeleted(false); setActive(true)
-              }} /> : view === 'Teacher' ? <TeacherStudio broadcast={broadcast} send={() => setBroadcast(value => value + 1)} /> :
+              }} /> : view === 'Teacher' ? <TeacherStudio broadcast={broadcast} send={() => setBroadcast(value => value + 1)} openAdmin={() => go('Admin')} /> :
+                view === 'Admin' ? <AdminStudio ended={endedSessions} onEndSession={name => setEndedSessions(prev => prev.includes(name) ? prev : [...prev, name])} /> :
                 <div className="space-y-7"><PrivacyStudio role={role} preferences={preferences} change={changePreferences} clear={clearAll} /><Charter /></div>}
           </motion.div>
         </AnimatePresence>

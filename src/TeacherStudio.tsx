@@ -265,7 +265,7 @@ function SessionsDrawer({ broadcast, onPreview, onOpenAdmin }: {
 
     <div className="border-t border-line pt-4">
       <button type="button" className={`${soft} w-full justify-between`} onClick={onOpenAdmin}>
-        <span>Open Privacy &amp; Admin</span>
+        <span>Open Admin &amp; Operations</span>
         <ArrowUpRight size={16} className="text-sage" />
       </button>
     </div>
@@ -282,8 +282,8 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
   function goToAdmin() {
     setDialog(null)
     if (openAdmin) { openAdmin(); return }
-    const privacyBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('header nav button')).find(item => item.textContent?.trim() === 'Privacy')
-    privacyBtn?.click()
+    const adminBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('header nav button')).find(item => item.textContent?.trim() === 'Admin')
+    adminBtn?.click()
   }
 
   return <>
