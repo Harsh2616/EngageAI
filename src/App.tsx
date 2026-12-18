@@ -1,0 +1,356 @@
+import { useEffect, useRef, useState } from 'react'
+import { AnimatePresence, motion, MotionConfig } from 'motion/react'
+import * as Switch from '@radix-ui/react-switch'
+import {
+  Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, Check,
+  ChevronDown, ChevronLeft, ChevronRight, Compass, Flag, GraduationCap, Layers3, LockKeyhole,
+  Play, Radio, RotateCcw, Share2, ShieldCheck, Trash2, VideoOff, X,
+} from 'lucide-react'
+import Classroom, { noAnswers, type LessonAnswers } from './Classroom'
+import TeacherStudio from './TeacherStudio'
+import PrivacyStudio from './PrivacyStudio'
+import { defaults, roles, type Preferences, type Role } from './studio-ui'
+
+const views = ['Home', 'Companion', 'Classroom', 'Teacher', 'Privacy'] as const
+type View = typeof views[number]
+const spring = { type: 'spring', stiffness: 235, damping: 27 } as const
+const mono = 'font-mono text-xs font-medium tracking-[0.1em] uppercase'
+const btn = 'inline-flex min-h-11 items-center justify-center gap-2.5 rounded-xl px-4 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50'
+const primary = `${btn} bg-ink text-white hover:bg-[#353a3c]`
+const secondary = `${btn} border border-line bg-white hover:bg-[#eef1ed]`
+const panel = 'rounded-[20px] border border-line bg-white'
+const focus = 'outline-none focus-visible:ring-2 focus-visible:ring-current focus-visible:ring-offset-2 focus-visible:ring-offset-ink'
+
+const charter = [
+  { icon: VideoOff, title: 'Camera off by default', body: 'Learning doesn’t need a lens.' },
+  { icon: LockKeyhole, title: 'Zero video saved', body: 'Nothing recorded. Nothing stored.' },
+  { icon: ShieldCheck, title: 'No penalty without camera', body: 'Opting out never holds you back.' },
+  { icon: GraduationCap, title: 'Never for grading', body: 'A companion, not a scorekeeper.' },
+]
+const signals = [
+  { label: 'On Track', effort: 78, understanding: 83, color: '#bce5cc', ink: '#386756', message: 'The idea is clicking. Keep going at your own pace.' },
+  { label: 'Stuck but Trying', effort: 81, understanding: 35, color: '#f1c685', ink: '#825100', message: 'You’re putting in the effort. Try revisiting the example.' },
+  { label: 'Drifting', effort: 31, understanding: 29, color: '#efad95', ink: '#9a4023', message: 'A pause might help. Pick one moment to go back to.' },
+  { label: 'Coasting', effort: 36, understanding: 75, color: '#c3d8e7', ink: '#38596e', message: 'This seems familiar. Try explaining it in your own words.' },
+  { label: 'Not Enough Evidence', effort: null, understanding: null, color: '#d3d9d5', ink: '#505852', message: 'There’s too little here to draw a conclusion.' },
+] as const
+const concepts = [
+  { time: '02:10', title: 'One marble at a time', signal: 0, note: 'Start by counting the outcomes you want, then divide by the number of equally likely outcomes.' },
+  { time: '08:24', title: 'Independent events', signal: 3, note: 'Two events are independent when knowing one happened doesn’t change the probability of the other.' },
+  { time: '14:32', title: 'Conditional probability', signal: 1, note: 'Once you know event B happened, only outcomes in B are possible. Divide the outcomes shared by A and B by the outcomes in B.' },
+  { time: '18:06', title: 'Reading a tree diagram', signal: 2, note: 'Multiply probabilities as you follow a branch. Add the probabilities of paths that lead to the same outcome.' },
+  { time: '24:10', title: 'Putting it together', signal: 0, note: 'Before calculating, ask: did the new information change the set of possible outcomes?' },
+]
+const flashcards = [
+  { q: 'What changes when you condition on event B?', a: 'Your set of possible outcomes shrinks to just the outcomes where B happened.' },
+  { q: 'When are two events independent?', a: 'When knowing that one event happened doesn’t change the probability of the other.' },
+]
+
+function BrandMark() {
+  return <span className="grid size-8 shrink-0 place-items-center rounded-[10px] bg-ink text-[#d2f0dc]">
+    <svg viewBox="0 0 24 24" className="size-[22px]" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8.3" stroke="currentColor" strokeOpacity=".65"/><path d="m15.9 8.1-2 5.8-5.8 2 2-5.8 5.8-2Z" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="#191c1e"/></svg>
+  </span>
+}
+
+function Header({ view, go, low, setLow, role, changeRole }: {
+  view: View, go: (view: View) => void, low: boolean, setLow: (low: boolean) => void, role: Role, changeRole: (role: Role) => void
+}) {
+  return <header className="mx-auto max-w-[1376px] px-4 pt-5 sm:px-8 lg:pt-7">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-[26px] border border-line bg-white px-3 py-2 shadow-[0_4px_18px_#191c1e06] sm:px-5 xl:rounded-full">
+      <button className="inline-flex min-h-11 items-center gap-2.5 rounded-xl pr-2 text-[19px] font-bold tracking-[-0.055em]" onClick={() => go('Home')}><BrandMark />EngageAI</button>
+      <nav aria-label="Main navigation" className="order-last flex w-full flex-wrap items-center gap-0.5 border-t border-line pt-1 xl:order-none xl:w-auto xl:border-0 xl:pt-0">
+        {views.map(item => <button key={item} aria-current={view === item ? 'page' : undefined} onClick={() => go(item)} className={`min-h-11 rounded-full px-2.5 text-sm font-medium transition-colors sm:px-4 ${view === item ? 'bg-[#eef1ee] text-ink' : 'text-muted hover:bg-[#f3f5f2]'}`}>{item}</button>)}
+      </nav>
+      <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-4">
+        <span className="hidden items-center gap-2 text-sm font-medium text-sage sm:inline-flex" title="Interactive demo; no live tracking"><span className="size-1.5 rounded-full bg-sage ring-4 ring-[#e6f0e9]" />Live</span>
+        <Switch.Root checked={low} onCheckedChange={setLow} aria-label="Low-Data mode" className="group inline-flex min-h-11 items-center gap-2 rounded-lg text-sm font-medium">
+          <span className="relative h-[19px] w-[34px] rounded-full bg-[#c9cecb] transition-colors group-data-[state=checked]:bg-sage"><Switch.Thumb className="absolute top-[3px] left-[3px] size-[13px] rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-[15px]"/></span><span>Low-Data</span>
+        </Switch.Root>
+        <div className="relative">
+          <select aria-label="Preview role" value={role} onChange={e => changeRole(e.target.value as Role)} className="min-h-11 appearance-none rounded-full border border-line bg-[#f8f9f7] pr-7 pl-3 text-sm font-semibold">{roles.map(r => <option key={r}>{r}</option>)}</select>
+          <ChevronDown size={13} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+        </div>
+      </div>
+    </div>
+  </header>
+}
+
+function CompassPlot({ signal, animate }: { signal: number, animate: boolean }) {
+  const { effort, understanding, color } = signals[signal]
+  const x = understanding === null ? 250 : 250 + (understanding - 50) * 2.35
+  const y = effort === null ? 160 : 160 - (effort - 50) * 2.35
+  return <svg viewBox="0 0 500 310" className="mx-auto block w-full max-w-[510px]" role="img" aria-label={effort === null ? 'Not enough evidence to plot a position' : `Effort ${effort} of 100, understanding ${understanding} of 100`}>
+    <g stroke="#333a3b" strokeWidth="1">
+      <path d="M48 59H452M48 109H452M48 210H452M48 260H452M99 34V283M149 34V283M350 34V283M401 34V283" strokeDasharray="2 5" />
+      {[34, 64, 94, 124].map(r => <circle key={r} cx="250" cy="160" r={r} fill={r === 124 ? '#242a2a' : 'none'} fillOpacity=".55" />).reverse()}
+      <path d="M48 160H452M250 29V283" stroke="#515a58" />
+      <path d="m246 36 4-7 4 7m191 120 7 4-7 4" fill="none" stroke="#7c8a84" />
+    </g>
+    <g stroke="#626e69">
+      {Array.from({ length: 72 }, (_, i) => {
+        const angle = i * Math.PI / 36, inner = i % 6 === 0 ? 116 : 120
+        return <line key={i} x1={250 + inner * Math.cos(angle)} y1={160 + inner * Math.sin(angle)} x2={250 + 124 * Math.cos(angle)} y2={160 + 124 * Math.sin(angle)} opacity={i % 6 === 0 ? 1 : .52} />
+      })}
+    </g>
+    <g fill="#b2beb7" fontFamily="IBM Plex Mono, monospace" fontSize="13" letterSpacing=".75">
+      <text x="250" y="19" textAnchor="middle">EFFORT</text>
+      <text x="447" y="303" textAnchor="end">UNDERSTANDING</text>
+      <text x="60" y="67">STUCK</text><text x="440" y="67" textAnchor="end">ON TRACK</text>
+      <text x="60" y="253">DRIFTING</text><text x="440" y="253" textAnchor="end">COASTING</text>
+    </g>
+    <circle cx="250" cy="160" r="3" fill="#8e9e95" />
+    {effort !== null && <>
+      <motion.path initial={false} animate={{ d: `M250 160 H${x} V${y}` }} transition={animate ? spring : { duration: 0 }} fill="none" stroke={color} strokeOpacity=".65" strokeDasharray="4 4" />
+      <motion.g initial={false} animate={{ x, y }} transition={animate ? spring : { duration: 0 }}>
+        <circle r="23" fill={color} fillOpacity=".09" />
+        <circle r="15" fill={color} fillOpacity=".12" stroke={color} strokeOpacity=".55" />
+        <circle r="6" fill={color} />
+        <circle r="2" fill="#293632" />
+      </motion.g>
+    </>}
+  </svg>
+}
+
+function Instrument({ signal, onChange, low, home = false }: { signal: number, onChange: (n: number) => void, low: boolean, home?: boolean }) {
+  const current = signals[signal]
+  return <section aria-label="Learning Compass" className="relative flex min-w-0 flex-col overflow-hidden rounded-[23px] border border-[#343b3b] bg-ink text-white shadow-[0_18px_38px_-25px_#191c1e85]">
+    <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_52%,#27332f_0%,transparent_68%)]" />
+    <div className="relative flex flex-wrap items-start justify-between gap-2 px-4 pt-5 sm:px-7 sm:pt-6">
+      <div>
+        <div className={`mb-1.5 flex items-center gap-2 text-[#bac9c0] ${mono}`}><Activity size={14} />{home ? 'Interactive preview' : 'Session instrument'}</div>
+        <h2 className="text-xl font-semibold tracking-[-0.035em] sm:text-2xl">Learning Compass</h2>
+      </div>
+      <span className={`mt-0.5 inline-flex min-h-7 items-center gap-2 rounded-full border border-[#46564e] bg-[#25332d] px-2.5 text-[#d9ecdf] ${mono}`}><span className="size-1.5 rounded-full bg-[#a9dfbb]" /> {low ? 'Low-data' : 'Sample data'}</span>
+    </div>
+    <div className="relative px-1 pt-2 pb-3 sm:px-5 sm:pt-4 sm:pb-4"><CompassPlot signal={signal} animate={!low} /></div>
+    <div className="relative mx-3 mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-[14px] border border-[#414a47] bg-[#252b2b] py-2 pr-2 pl-3.5 sm:mx-5 sm:mb-5 sm:py-2.5 sm:pl-4">
+      <div aria-live="polite" className="min-w-0 flex-1 basis-44 py-0.5">
+        <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: current.color }}><span className="size-2 shrink-0 rounded-full bg-current" />{current.label}</div>
+        <p className="mt-1 text-sm leading-snug text-[#d0d9d3]">{current.message}</p>
+      </div>
+      <div className="flex shrink-0 items-center gap-0.5">
+        <button className={`grid size-11 place-items-center rounded-lg text-[#e2ece5] hover:bg-[#3b4942] ${focus}`} aria-label="Previous learning state" onClick={() => onChange((signal + 4) % 5)}><ChevronLeft size={18} /></button>
+        <span className="text-xs font-mono tabular-nums text-[#d0d9d3]">{String(signal + 1).padStart(2, '0')} / 05</span>
+        <button className={`grid size-11 place-items-center rounded-lg text-[#e2ece5] hover:bg-[#3b4942] ${focus}`} aria-label="Next learning state" onClick={() => onChange((signal + 1) % 5)}><ChevronRight size={18} /></button>
+      </div>
+    </div>
+  </section>
+}
+
+function Charter() {
+  return <section className="border-t border-line pt-6" aria-labelledby="charter-title">
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+      <h2 id="charter-title" className={`inline-flex items-center gap-2 text-sage ${mono}`}><ShieldCheck size={17} /> The Privacy Charter</h2>
+      <span className="text-sm text-muted">Yours by design. Not an afterthought.</span>
+    </div>
+    <div className="grid overflow-hidden rounded-[20px] border border-line bg-white sm:grid-cols-2 lg:grid-cols-4">
+      {charter.map(({ icon: Icon, title, body }, index) => <div key={title} className={`flex min-w-0 items-start gap-3 px-4 py-5 xl:px-5 ${index ? 'border-t border-line' : ''} ${index % 2 ? 'sm:border-l sm:border-t-0' : ''} ${index ? 'lg:border-l lg:border-t-0' : ''}`}><span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-[#eaf2ed] text-sage"><Icon size={18} strokeWidth={1.7} /></span><div><h3 className="text-sm font-semibold leading-5">{title}</h3><p className="mt-1 text-sm leading-5 text-muted">{body}</p></div></div>)}
+    </div>
+  </section>
+}
+
+function Home({ go, preview, setPreview, low }: { go: (v: View) => void, preview: number, setPreview: (i: number) => void, low: boolean }) {
+  return <>
+    <section className="grid items-center gap-9 pb-9 lg:grid-cols-[minmax(0,0.94fr)_minmax(0,1.06fr)] lg:gap-10 lg:pb-12">
+      <div className="min-w-0 lg:pb-2">
+        <div className={`mb-6 inline-flex items-center gap-2 rounded-full border border-[#dce8df] bg-[#eef5ef] px-3 py-2 text-sage ${mono}`}><Compass size={15} /> A private learning companion</div>
+        <motion.h1 initial={low ? false : { opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="text-[clamp(2.8rem,6vw,4.55rem)] font-semibold leading-[1.01] tracking-[-0.064em]">
+          Find the moment<br className="hidden sm:block" /> <span className="text-sage">you got lost.</span>
+        </motion.h1>
+        <p className="mt-6 max-w-[410px] text-[17px] leading-[1.7] text-muted sm:text-lg">EngageAI helps you get back on track with the right moment to revisit, without watching you or grading you.</p>
+        <div className="mt-7 flex flex-wrap gap-3">
+          <button onClick={() => go('Companion')} className={`${primary} min-h-13 px-5`}>Open Companion <ArrowUpRight size={17} /></button>
+          <button onClick={() => go('Privacy')} className={`${secondary} min-h-13 px-5`}><ShieldCheck size={17} className="text-sage" /> How privacy works</button>
+        </div>
+        <p className="mt-6 flex items-center gap-2 text-sm text-muted"><span className="size-1.5 rounded-full bg-sage" /> No camera. No judgment. Just a way back.</p>
+      </div>
+      <Instrument signal={preview} onChange={setPreview} low={low} home />
+    </section>
+    <Charter />
+  </>
+}
+
+function Journey({ point, corrections, choose }: { point: number, corrections: Record<number, number>, choose: (i: number) => void }) {
+  const series = concepts.map((c, i) => signals[corrections[i] ?? c.signal])
+  const active = series[point]
+  const graph = (key: 'effort' | 'understanding') => {
+    const positions = series.map((s, i) => ({ x: 40 + i * 130, y: s[key] === null ? null : 126 - s[key] * 1.02 }))
+    const d = positions.map((p, i) => {
+      const prev = positions[i - 1]
+      if (p.y === null) return ''
+      if (!prev || prev.y === null) return `M ${p.x} ${p.y}`
+      return `C ${prev.x + 65} ${prev.y}, ${p.x - 65} ${p.y}, ${p.x} ${p.y}`
+    }).join(' ')
+    return { d, positions }
+  }
+  return <section className={`${panel} p-4 sm:p-6`}>
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div><p className={`${mono} text-sage`}>02 / Across the lesson</p><h2 className="mt-1 text-2xl font-semibold tracking-[-0.04em]">Concept Journey</h2></div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted"><span className="flex items-center gap-2"><i className="h-1 w-4 rounded bg-sage" />Understanding</span><span className="flex items-center gap-2"><i className="h-1 w-4 rounded bg-clay" />Effort</span></div>
+    </div>
+    <div className="mt-5 grid items-center gap-5 lg:grid-cols-[minmax(0,2.1fr)_minmax(230px,1fr)]">
+      <div className="min-w-0">
+        <svg viewBox="0 0 600 140" className="block w-full" role="img" aria-label="Effort and understanding across the five lesson moments. Select a timestamp for exact values.">
+          {[24, 75, 126].map(y => <path key={y} d={`M40 ${y}H560`} stroke="#dce3df" strokeDasharray="4 5" />)}
+          <path d={`M${40 + point * 130} 16V126`} stroke="#9baaa1" strokeDasharray="4 4" />
+          {(['effort', 'understanding'] as const).map((key, index) => {
+            const { d, positions } = graph(key), color = index ? '#386756' : '#9a4023'
+            return <g key={key}><path d={d} fill="none" stroke={color} strokeWidth="13" opacity=".12" strokeLinecap="round"/><path d={d} fill="none" stroke={color} strokeWidth="3" strokeLinecap="round"/>{positions.map((p, i) => p.y === null ? null : <circle key={i} cx={p.x} cy={p.y} r={i === point ? 6 : 3.5} fill={color} stroke="white" strokeWidth="1.5" />)}</g>
+          })}
+        </svg>
+        <div className="grid grid-cols-5 gap-0.5">
+          {concepts.map((c, i) => <button key={c.time} onClick={() => choose(i)} aria-label={`${c.time}, ${c.title}`} aria-pressed={i === point} className={`min-h-11 rounded-lg px-0.5 font-mono text-xs tabular-nums sm:text-sm ${i === point ? 'bg-[#eaf2ed] font-semibold text-sage' : 'text-muted hover:bg-[#f3f5f2]'}`}>{c.time}</button>)}
+        </div>
+      </div>
+      <div className="rounded-2xl border border-line bg-[#f7f8f6] p-4">
+        <p className="text-sm font-semibold">{concepts[point].title}</p>
+        {(['understanding', 'effort'] as const).map((key, i) => <div key={key} className="mt-3">
+          <div className="mb-1 flex items-center justify-between gap-2 text-sm text-muted"><span className="capitalize">{key}</span><span className="font-mono tabular-nums">{active[key] === null ? 'No estimate' : `${active[key]} / 100`}</span></div>
+          <div className="h-2 overflow-hidden rounded-full bg-[#e2e7e3]"><div className={`h-full rounded-full transition-[width] ${i ? 'bg-clay' : 'bg-sage'}`} style={{ width: `${active[key] ?? 0}%` }} /></div>
+        </div>)}
+      </div>
+    </div>
+  </section>
+}
+
+function Companion({ active, deleted, setActive, restart, low, point, signal, corrections, choose, changeSignal, open, reviewed }: {
+  active: boolean, deleted: boolean, setActive: (v: boolean) => void, restart: () => void, low: boolean, point: number,
+  signal: number, corrections: Record<number, number>, choose: (i: number) => void, changeSignal: (i: number) => void, open: (modal: Modal) => void, reviewed: boolean
+}) {
+  const reviewDate = new Date()
+  reviewDate.setDate(reviewDate.getDate() + 2)
+  const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(reviewDate)
+  return <>
+    <div className="mb-7 flex flex-wrap items-end justify-between gap-5">
+      <div><p className={`${mono} text-sage`}>01 / Student Companion</p><h1 className="mt-2 text-[clamp(2.45rem,5vw,3.5rem)] font-semibold leading-tight tracking-[-0.055em]">Your learning compass.</h1><p className="mt-2 text-muted">{active ? 'Probability & uncertainty · Sample lesson' : 'A private place to pick up where you left off.'}</p></div>
+      <div aria-label="Session preview state" role="group" className="flex flex-wrap gap-1 rounded-full border border-line bg-white p-1">
+        {[true, false].map(value => <button key={String(value)} aria-pressed={value === active} disabled={value && deleted} onClick={() => setActive(value)} className={`min-h-11 rounded-full px-4 text-sm font-semibold ${value === active ? 'bg-ink text-white' : 'text-muted hover:bg-[#eef1ed]'} disabled:opacity-50`}>{value ? 'Active' : 'Honest empty state'}</button>)}
+      </div>
+    </div>
+    {!active ? <section className={`${panel} flex min-h-84 flex-col items-center justify-center px-5 py-12 text-center`}>
+      <span className="mb-4 grid size-14 place-items-center rounded-2xl bg-[#eaf2ed] text-sage"><Compass size={27} /></span>
+      <h2 className="text-3xl font-semibold tracking-[-0.04em]">{deleted ? 'Session cleared.' : 'Nothing to infer yet.'}</h2>
+      <p className="mt-3 max-w-md text-muted">{deleted ? 'Your sample session and corrections were removed from this tab.' : 'There’s no session data here. Until you’ve shared a learning moment, there’s no Compass position, recap, or receipt to show.'}</p>
+      <button className={`${secondary} mt-6`} onClick={deleted ? restart : () => setActive(true)}>{deleted ? 'Load a fresh sample' : 'Explore the sample session'} <ArrowRight size={17} /></button>
+    </section> : <div className="space-y-5">
+      <div className="grid items-stretch gap-5 lg:grid-cols-[minmax(0,1.22fr)_minmax(0,0.78fr)]">
+        <Instrument signal={signal} onChange={changeSignal} low={low} />
+        <section className={`${panel} flex flex-col p-4 sm:p-6`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div><p className={`${mono} text-sage`}>Your next small steps</p><h2 className="mt-1 text-2xl font-semibold tracking-[-0.04em]">Recap Pack</h2></div>
+            <button className={`${btn} bg-clay text-white hover:bg-[#7e321a]`} onClick={() => { changeSignal(1); open({kind: 'rewatch', index: point}) }}><Flag size={15} /> I’m lost</button>
+          </div>
+          <p className="mt-1.5 text-sm text-muted">Go back to the idea, not the whole lesson.</p>
+          <div className="mt-4 space-y-1.5">
+            {[1, 2, 3].map(i => <button key={i} className="flex min-h-11 w-full items-center gap-3 rounded-xl border border-line px-3 py-1.5 text-left text-sm font-medium hover:bg-[#f1f5f2]" onClick={() => { choose(i); open({ kind: 'rewatch', index: i }) }}><Play size={15} className="shrink-0 text-sage" /><span className="font-mono tabular-nums text-sage">{concepts[i].time}</span><span className="flex-1">{concepts[i].title}</span><ChevronRight size={15} /></button>)}
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            {flashcards.map((_, i) => <button key={i} className={`${secondary} justify-start px-2.5 sm:px-3`} onClick={() => open({ kind: 'flashcard', index: i })}><Layers3 size={16} className="shrink-0 text-sage" /> Flashcard {i + 1}</button>)}
+          </div>
+          <button onClick={() => open({kind: 'review'})} className="mt-3 flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-[#eaf2ed] px-3 py-2 text-left text-sm font-semibold text-sage hover:bg-[#dfece3]"><CalendarDays size={17} /> {reviewed ? 'Review noted' : 'Review in 2 days'} <span className="ml-auto font-mono">{date}</span></button>
+        </section>
+      </div>
+      <Journey point={point} corrections={corrections} choose={choose} />
+      <section className={`${panel} flex flex-wrap items-center justify-between gap-3 p-4 sm:p-6`}>
+        <div><p className={`${mono} text-sage`}>03 / Only you</p><h2 className="mt-1 text-xl font-semibold tracking-[-0.03em]">Session Receipt</h2><p className="mt-1 text-sm text-muted">What was collected, what was inferred, and who can see it.</p></div>
+        <div className="flex flex-wrap gap-1.5">
+          <button className={secondary} onClick={() => open({kind: 'receipt'})}>View receipt</button>
+          <button className={secondary} onClick={() => open({kind: 'correct'})}><Flag size={15} /> That’s wrong</button>
+          <button className={secondary} onClick={() => open({kind: 'share'})}><Share2 size={15} /> Share</button>
+          <button className={`${secondary} text-clay`} onClick={() => open({kind: 'delete'})}><Trash2 size={15} /> Delete</button>
+        </div>
+      </section>
+    </div>}
+  </>
+}
+
+type Modal = { kind: 'rewatch' | 'flashcard', index: number } | { kind: 'review' | 'receipt' | 'correct' | 'share' | 'delete' }
+
+function SessionDialog({ modal, close, point, signal, correct, remove, review, reviewed }: {
+  modal: Modal, close: () => void, point: number, signal: number, correct: (i: number) => void, remove: () => void, review: () => void, reviewed: boolean
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const [flipped, setFlipped] = useState(false)
+  const [copyState, setCopyState] = useState('')
+  const current = concepts[point]
+  useEffect(() => {
+    const previous = document.activeElement
+    const dialog = ref.current
+    dialog?.showModal()
+    return () => { dialog?.close(); if (previous instanceof HTMLElement) previous.focus() }
+  }, [])
+  const titles = {
+    rewatch: 'Revisit this moment', flashcard: 'Practice from memory', review: 'A little distance helps',
+    receipt: 'Your session receipt', correct: 'You know your learning best', share: 'Share a moment, not a record', delete: 'Delete this sample session?',
+  }
+  return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={event => { event.preventDefault(); close() }} className="fixed inset-0 m-auto max-h-[90dvh] w-[min(calc(100%_-_2rem),32rem)] overflow-auto rounded-[20px] border border-line bg-white p-5 text-ink shadow-2xl backdrop:bg-[#191c1e70] sm:p-7">
+    <div className="mb-4 flex items-start justify-between gap-3"><h2 id="dialog-title" className="pt-2 text-2xl font-semibold tracking-[-0.04em]">{titles[modal.kind]}</h2><button className={`${secondary} size-11 shrink-0 px-0`} onClick={close} aria-label="Close dialog"><X size={19} /></button></div>
+    {modal.kind === 'rewatch' && <><p className={`${mono} text-sage`}>{concepts[modal.index].time} / Sample lesson</p><h3 className="mt-2 text-lg font-semibold">{concepts[modal.index].title}</h3><p className="mt-2 leading-relaxed text-muted">{concepts[modal.index].note}</p><p className="mt-4 text-sm text-muted">This sample includes lesson notes, not a video recording.</p></>}
+    {modal.kind === 'flashcard' && <><p className="leading-relaxed text-muted">{flashcards[modal.index].q}</p>{flipped && <p role="status" className="mt-4 rounded-xl bg-[#eaf2ed] p-4 text-sage">{flashcards[modal.index].a}</p>}<button className={`${primary} mt-4`} onClick={() => setFlipped(v => !v)} aria-expanded={flipped}><RotateCcw size={16} />{flipped ? 'Hide answer' : 'Reveal answer'}</button></>}
+    {modal.kind === 'review' && <><p className="leading-relaxed text-muted">Come back in two days and try both flashcards without checking the answers. This note only stays open in this tab; no reminder is sent.</p><button className={`${primary} mt-5`} onClick={review}><Check size={17} /> {reviewed ? 'Remove review note' : 'Note my review'}</button></>}
+    {modal.kind === 'receipt' && <dl className="space-y-4 text-sm leading-relaxed text-muted"><div><dt className="font-semibold text-ink">What was collected</dt><dd>Nothing was captured from you. The lesson and signals are sample data; selections and corrections stay in this tab.</dd></div><div><dt className="font-semibold text-ink">What was inferred</dt><dd>{current.title}: {signals[signal].label}. This is a sample estimate, not a grade or a measure of ability.</dd></div><div><dt className="font-semibold text-ink">Who can see it</dt><dd>Only you in this tab. The role switcher doesn’t share your session.</dd></div></dl>}
+    {modal.kind === 'correct' && <><p className="mb-4 text-sm text-muted">Choose what better describes your experience at {current.time}. This updates the Compass and Concept Journey for that moment.</p><div className="grid gap-2">{signals.map((s, i) => <button key={s.label} className={`${secondary} justify-start`} aria-pressed={i === signal} onClick={() => correct(i)}><span className="size-2 rounded-full" style={{ background: s.ink }} />{s.label}{i === signal && <Check className="ml-auto" size={16} />}</button>)}</div></>}
+    {modal.kind === 'share' && <><label htmlFor="share-note" className="mb-2 block text-sm text-muted">Only this lesson note will be shared. No signals or receipt details are included.</label><textarea id="share-note" className="min-h-28 w-full rounded-xl border border-line p-3 text-sm" readOnly value={`${current.time} · ${current.title}\n${current.note}`} /><button className={`${primary} mt-4`} onClick={async () => { try { await navigator.clipboard.writeText(`${current.time} · ${current.title}\n${current.note}`); setCopyState('Lesson note copied.') } catch { setCopyState('Clipboard unavailable. Select the note above to copy it manually.') } }}><Share2 size={16} /> Copy lesson note</button><p role="status" className="mt-2 text-sm text-muted">{copyState}</p></>}
+    {modal.kind === 'delete' && <><p className="text-muted">This clears the sample receipt, your corrections, and your review note from this tab.</p><div className="mt-5 flex flex-wrap gap-2"><button className={secondary} onClick={close}>Cancel</button><button className={`${btn} bg-clay text-white hover:bg-[#7e321a]`} onClick={remove}><Trash2 size={16} /> Delete session</button></div></>}
+  </dialog>
+}
+
+export default function App() {
+  const [view, setView] = useState<View>('Home')
+  const [role, setRole] = useState<Role>('Student')
+  const [low, setLow] = useState(false)
+  const [preview, setPreview] = useState(0)
+  const [active, setActive] = useState(true)
+  const [deleted, setDeleted] = useState(false)
+  const [point, setPoint] = useState(2)
+  const [corrections, setCorrections] = useState<Record<number, number>>({})
+  const [reviewed, setReviewed] = useState(false)
+  const [preferences, setPreferences] = useState<Preferences>(defaults)
+  const [retainedTime, saveTime] = useState<number | null>(null)
+  const [retainedAnswers, saveAnswers] = useState<LessonAnswers>(noAnswers)
+  const [broadcast, setBroadcast] = useState(0)
+  const [modal, setModal] = useState<Modal | null>(null)
+  const main = useRef<HTMLElement>(null)
+  const signal = corrections[point] ?? concepts[point].signal
+  const changeSignal = (i: number) => setCorrections(values => ({ ...values, [point]: i }))
+  function clearSession() {
+    setCorrections({}); setReviewed(false); setDeleted(true); setActive(false); setPoint(2); setModal(null)
+  }
+  function clearAll() {
+    clearSession()
+    setPreferences(defaults); saveTime(null); saveAnswers(noAnswers); setBroadcast(0); setPreview(0); setLow(false)
+  }
+  function changePreferences(next: Preferences) {
+    setPreferences(next)
+    if (!next.remember) saveTime(null)
+    if (!next.answers) saveAnswers(noAnswers)
+  }
+  function go(next: View) {
+    setView(next)
+    window.scrollTo(0, 0)
+    main.current?.focus({ preventScroll: true })
+  }
+  return <MotionConfig reducedMotion={low ? 'always' : 'user'}>
+    <div className="min-h-screen">
+      <Header view={view} go={go} low={low} setLow={setLow} role={role} changeRole={next => { setRole(next); go(next === 'Student' ? 'Companion' : next === 'Teacher' ? 'Teacher' : 'Privacy') }} />
+      <main ref={main} tabIndex={-1} className={`mx-auto max-w-[1328px] px-4 outline-none sm:px-8 ${view === 'Home' ? 'pt-9 lg:pt-14' : 'pt-9 lg:pt-12'}`}>
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div key={view} initial={low ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={low ? undefined : { opacity: 0 }} transition={low ? { duration: 0 } : spring}>
+            {view === 'Home' ? <Home go={go} preview={preview} setPreview={setPreview} low={low} /> : view === 'Companion' ?
+              <Companion active={active} deleted={deleted} setActive={setActive} restart={() => { setDeleted(false); setActive(true); setPoint(2) }} low={low} point={point} signal={signal} corrections={corrections} choose={setPoint} changeSignal={changeSignal} open={setModal} reviewed={reviewed} /> :
+              view === 'Classroom' ? <Classroom broadcast={broadcast} preferences={preferences} retainedTime={retainedTime} saveTime={saveTime} retainedAnswers={retainedAnswers} saveAnswers={saveAnswers} lost={chapter => {
+                setPoint(chapter); setCorrections(values => ({ ...values, [chapter]: 1 })); setDeleted(false); setActive(true)
+              }} /> : view === 'Teacher' ? <TeacherStudio broadcast={broadcast} send={() => setBroadcast(value => value + 1)} /> :
+                <div className="space-y-7"><PrivacyStudio role={role} preferences={preferences} change={changePreferences} clear={clearAll} /><Charter /></div>}
+          </motion.div>
+        </AnimatePresence>
+      </main>
+      <footer className="mx-auto flex max-w-[1328px] flex-wrap items-center justify-between gap-2 px-4 pt-5 pb-5 text-sm text-muted sm:px-8">
+        <span className="inline-flex items-center gap-2"><Radio size={15} className="text-sage" /> Interactive demo · No tracking or recording</span>
+        {view === 'Home' ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg px-1 font-medium hover:text-sage" onClick={() => go('Privacy')}>Explore the charter <ArrowDown size={15} /></button> :
+          <button className="inline-flex min-h-11 items-center gap-2 rounded-lg px-1 font-medium hover:text-sage" onClick={() => go('Home')}><ArrowLeft size={15} /> Back to home</button>}
+      </footer>
+      {modal && <SessionDialog modal={modal} close={() => setModal(null)} point={point} signal={signal} correct={i => { changeSignal(i); setModal(null) }} remove={() => { clearSession(); requestAnimationFrame(() => main.current?.focus()) }} review={() => setReviewed(v => !v)} reviewed={reviewed} />}
+    </div>
+  </MotionConfig>
+}
