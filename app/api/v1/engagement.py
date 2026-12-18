@@ -1,9 +1,13 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import cast
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.security import TokenPayload, get_current_user, require_role
 from app.repositories.analytics_repo import AnalyticsRepository
 from app.schemas.api import (
+    ClassroomMode,
     CompassState,
     EngagementCorrectionRequest,
     EngagementCorrectionResponse,
@@ -12,140 +16,110 @@ from app.schemas.api import (
     IngestWindowResponse,
     ResearchLabel,
 )
-from app.services.engagement_engine import (
-    E1_E5_BENCHMARKS,
-    STORED_10S_FIELDS,
-    get_engagement_scorer,
-    mode_to_effort_understanding,
-)
 from app.services.realtime import event_publisher
 
-router = APIRouter()
+router = APIRouter(tags=["engagement"])
+
+
+def _assert_student_owner_or_admin(user: TokenPayload, student_id: str) -> None:
+    if user.role == "Admin":
+        return
+    if user.role == "Student" and user.student_id == student_id:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Private student engagement data is restricted to the student owner and Admin.",
+    )
 
 
 @router.post("/ingest/window", response_model=IngestWindowResponse, status_code=status.HTTP_201_CREATED)
 async def ingest_window(
     payload: IngestWindowRequest,
+    user: TokenPayload = Depends(require_role("Student", "Teacher", "Admin")),
     db: AsyncSession = Depends(get_db),
 ) -> IngestWindowResponse:
-    """Score and store a 10-second multimodal window, then broadcast aggregate lecture update."""
-    scorer = get_engagement_scorer()
-    evaluation = scorer.score_window(payload)
+    """Score and store a 10s multimodal telemetry window (never raw video frames)."""
+    if user.role == "Student" and payload.student_id != user.student_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Students may only submit telemetry windows for their own student_id.",
+        )
+
     repo = AnalyticsRepository(db)
-    record = await repo.record_engagement_window(payload, evaluation)
+    lecture = await repo.get_lecture(user.institution_id, payload.lecture_id)
+    if lecture is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Target lecture session not found.",
+        )
+
+    window = await repo.record_engagement_window(user.institution_id, payload)
 
     await event_publisher.publish(
         topic=f"lecture:{payload.lecture_id}",
-        event_type="window_ingested",
+        event_type="window_update",
         data={
             "lecture_id": payload.lecture_id,
             "chapter_index": payload.chapter_index,
-            "mode": payload.mode,
             "i_am_lost": payload.i_am_lost,
         },
     )
 
     return IngestWindowResponse(
-        window_id=record.id,
-        student_id=record.student_id,
-        lecture_id=record.lecture_id,
-        mode=payload.mode,
-        timestamp=record.timestamp,
-        visual_score=evaluation.visual_score,
-        playback_score=evaluation.playback_score,
-        interaction_score=evaluation.interaction_score,
-        visual_contribution=evaluation.visual_contribution,
-        playback_contribution=evaluation.playback_contribution,
-        interaction_contribution=evaluation.interaction_contribution,
-        total_score=evaluation.total_score,
-        confidence=evaluation.confidence,
-        camera_active=record.camera_active,
-        occluded_flag=record.occluded_flag,
-        compass_state=evaluation.compass_state,
-        research_label=evaluation.research_label,
-        drop_risk_pct=evaluation.drop_risk_pct,
-        drop_risk_label=evaluation.drop_risk_label,
-        zero_camera_penalty=evaluation.zero_camera_penalty,
+        window_id=window.id,
+        student_id=window.student_id,
+        lecture_id=window.lecture_id,
+        chapter_index=window.chapter_index,
+        concept_id=window.concept_id,
+        mode=cast(ClassroomMode, window.mode),
+        visual_contribution=window.visual_contribution,
+        playback_contribution=window.playback_contribution,
+        interaction_contribution=window.interaction_contribution,
+        total_score=window.total_score,
+        confidence=window.confidence,
+        evidence_quality=window.evidence_quality,
+        zero_camera_penalty=(not window.camera_active) or window.occluded_flag,
+        confidence_tap=window.confidence_tap,
+        teach_back_score=window.teach_back_score,
+        compass_state=cast(CompassState, window.compass_state),
+        research_label=cast(ResearchLabel, window.research_label),
+        drop_risk_pct=window.drop_risk_pct,
+        timestamp=window.timestamp,
     )
 
 
 @router.get("/engagement/{student_id}", response_model=EngagementOverviewResponse)
-async def get_engagement(student_id: str, db: AsyncSession = Depends(get_db)) -> EngagementOverviewResponse:
-    """Return Compass state, 3-Class Research View, cross-course mastery, Recap Pack, and E1-E5 metadata."""
+async def get_student_engagement(
+    student_id: str,
+    lecture_id: str = Query(default="lec-cs204-12", max_length=64),
+    user: TokenPayload = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> EngagementOverviewResponse:
+    """Hydrate Student Companion and 3-Class Research View with honest empty-state handling."""
+    _assert_student_owner_or_admin(user, student_id)
     repo = AnalyticsRepository(db)
-    latest = await repo.get_latest_student_window(student_id)
-    courses = await repo.list_courses_mastery()
-    recap_pack = await repo.list_recap_items()
-
-    if latest is None:
-        compass_state: CompassState = "On Track"
-        research_label: ResearchLabel = "Highly Engaged"
-        total_score = 0.84
-        drop_risk_pct = 11
-        confidence = 64
-        shared_record = False
-        receipt = {
-            "collected": "Nothing was captured from you yet. Telemetry stays off until you opt in.",
-            "inferred": f"Baseline sample: {compass_state}. Not a grade or measure of ability.",
-            "visibility": "Only you in this session. Sharing is off by default.",
-        }
-    else:
-        compass_state = latest.compass_state  # type: ignore[assignment]
-        research_label = latest.research_label  # type: ignore[assignment]
-        total_score = round(latest.total_score, 4)
-        drop_risk_pct = latest.drop_risk_pct
-        confidence = latest.confidence
-        shared_record = latest.shared_record
-        receipt = {
-            "collected": f"10s {latest.mode} telemetry window (zero webcam frames stored).",
-            "inferred": f"{compass_state} ({research_label}, score {total_score:.2f}). Not a grade.",
-            "visibility": "Shared preview active." if shared_record else "Only you.",
-        }
-
-    effort, understanding = mode_to_effort_understanding(compass_state, total_score)
-    risk_band = "Low" if drop_risk_pct <= 24 else "Medium" if drop_risk_pct <= 49 else "High"
-
-    return EngagementOverviewResponse(
-        student_id=student_id,
-        compass_state=compass_state,
-        effort=effort,
-        understanding=understanding,
-        research_label=research_label,
-        continuous_score=total_score,
-        drop_risk_pct=drop_risk_pct,
-        drop_risk_label=f"{drop_risk_pct}% · {risk_band}",
-        confidence=confidence,
-        shared_record=shared_record,
-        courses=courses,
-        recap_pack=recap_pack,
-        session_receipt=receipt,
-        e1_e5_ladder=E1_E5_BENCHMARKS,
-        benchmark_note="Calibrated on DAiSEE & OULAD reference splits; live demo uses synthetic/on-device prototype signals.",
-        stored_10s_fields=STORED_10S_FIELDS,
-    )
+    return await repo.get_student_overview(user.institution_id, student_id, lecture_id)
 
 
 @router.post("/engagement/{student_id}/correct", response_model=EngagementCorrectionResponse)
-async def correct_engagement(
+async def correct_student_engagement(
     student_id: str,
     payload: EngagementCorrectionRequest,
+    user: TokenPayload = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> EngagementCorrectionResponse:
-    """Apply student 'That's wrong' override and/or 'Share my record' toggle."""
+    """Apply 'That's wrong' state correction or toggle 'Share my record'."""
+    _assert_student_owner_or_admin(user, student_id)
     repo = AnalyticsRepository(db)
-    updated = await repo.apply_student_correction(student_id, payload)
+    updated = await repo.apply_student_correction(user.institution_id, student_id, payload)
     if updated is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="No engagement window found for student to update.",
+            detail="No recent engagement window found for this student.",
         )
     return EngagementCorrectionResponse(
-        student_id=student_id,
-        compass_state=updated.compass_state,  # type: ignore[arg-type]
+        student_id=updated.student_id,
+        compass_state=cast(CompassState, updated.compass_state),
         shared_record=updated.shared_record,
-        preview_notice=(
-            "Sharing is enabled for advisor/recap preview."
-            if updated.shared_record
-            else "Sharing is off; your record stays private."
-        ),
+        updated_at=updated.timestamp,
     )

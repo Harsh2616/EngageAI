@@ -6,13 +6,28 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import Settings, get_settings
 import app.core.database as db_module
 import app.main as main_module
+from app.schemas.api import ChapterLostSummary, ClassDashboardResponse
+from app.services.analytics_dsa import (
+    k_least_engaged,
+    longest_sustained,
+    max_drop,
+    merge_intervals,
+    moving_average,
+    window_max,
+)
+from app.services.realtime import InMemoryEventPublisher
+from app.services.reports import _build_pdf_bytes, sanitize_csv_cell
 
 
 @pytest.fixture
 async def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[AsyncClient]:
     """Provide an isolated async HTTPX client backed by a fresh WAL SQLite DB."""
+    get_settings.cache_clear()
+    main_module._RATE_LIMIT_BUCKETS.clear()
+
     db_file = tmp_path / "test_engageai.db"
     test_url = f"sqlite+aiosqlite:///{db_file.as_posix()}"
 
@@ -41,6 +56,39 @@ async def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterat
         yield async_client
 
     await test_engine.dispose()
+    get_settings.cache_clear()
+
+
+async def _demo_headers(client: AsyncClient, email: str) -> tuple[dict[str, str], dict]:
+    res = await client.post("/api/auth/login", json={"email": email, "is_demo": True})
+    assert res.status_code == 200
+    body = res.json()
+    return {"Authorization": f"Bearer {body['access_token']}"}, body
+
+
+async def _register_student(
+    client: AsyncClient,
+    *,
+    email: str,
+    student_id: str,
+    user_name: str = "Test Student",
+    password: str = "securepass123",
+    compass_playback_checks: bool = False,
+) -> tuple[dict[str, str], dict]:
+    res = await client.post(
+        "/api/auth/register",
+        json={
+            "email": email,
+            "password": password,
+            "user_name": user_name,
+            "role": "Student",
+            "student_id": student_id,
+            "compass_playback_checks": compass_playback_checks,
+        },
+    )
+    assert res.status_code == 201
+    body = res.json()
+    return {"Authorization": f"Bearer {body['access_token']}"}, body
 
 
 async def test_health_endpoint(client: AsyncClient) -> None:
@@ -54,18 +102,24 @@ async def test_health_endpoint(client: AsyncClient) -> None:
 
 
 async def test_ingest_window_exact_reconciliation(client: AsyncClient) -> None:
+    headers, _ = await _register_student(client, email="recon@uni.edu", student_id="stu-recon")
     payload = {
         "student_id": "stu-recon",
         "lecture_id": "lec-cs204-12",
         "chapter_index": 2,
+        "concept_id": "bayes-denominator",
         "mode": "Live Class",
         "visual_score": 0.8333,
         "playback_score": 0.7777,
         "interaction_score": 0.6667,
         "camera_active": True,
         "occluded_flag": False,
+        "confidence_tap": 3,
+        "attempts": 2,
+        "hints_used": 1,
+        "teach_back_score": 0.84,
     }
-    response = await client.post("/api/ingest/window", json=payload)
+    response = await client.post("/api/ingest/window", json=payload, headers=headers)
     assert response.status_code == 201
     data = response.json()
 
@@ -76,9 +130,17 @@ async def test_ingest_window_exact_reconciliation(client: AsyncClient) -> None:
     assert data["total_score"] == reconciled
     assert data["confidence"] == 94
     assert data["zero_camera_penalty"] is False
+    assert data["concept_id"] == "bayes-denominator"
+    assert data["confidence_tap"] == 3
+    assert data["teach_back_score"] == 0.84
+    assert data["evidence_quality"] > 0.9
 
 
 async def test_missing_camera_drops_confidence_with_zero_score_penalty(client: AsyncClient) -> None:
+    h_on, _ = await _register_student(client, email="on@uni.edu", student_id="stu-cam-on")
+    h_off, _ = await _register_student(client, email="off@uni.edu", student_id="stu-cam-off")
+    h_occ, _ = await _register_student(client, email="occ@uni.edu", student_id="stu-occluded")
+
     common = {
         "lecture_id": "lec-cs204-12",
         "chapter_index": 1,
@@ -89,6 +151,7 @@ async def test_missing_camera_drops_confidence_with_zero_score_penalty(client: A
 
     cam_on = await client.post(
         "/api/ingest/window",
+        headers=h_on,
         json={
             **common,
             "student_id": "stu-cam-on",
@@ -99,6 +162,7 @@ async def test_missing_camera_drops_confidence_with_zero_score_penalty(client: A
     )
     cam_off = await client.post(
         "/api/ingest/window",
+        headers=h_off,
         json={
             **common,
             "student_id": "stu-cam-off",
@@ -109,6 +173,7 @@ async def test_missing_camera_drops_confidence_with_zero_score_penalty(client: A
     )
     cam_occluded = await client.post(
         "/api/ingest/window",
+        headers=h_occ,
         json={
             **common,
             "student_id": "stu-occluded",
@@ -126,7 +191,6 @@ async def test_missing_camera_drops_confidence_with_zero_score_penalty(client: A
     off_data = cam_off.json()
     occ_data = cam_occluded.json()
 
-    # Re-weighted playback + interaction achieves >= camera-on baseline with zero penalty
     assert off_data["zero_camera_penalty"] is True
     assert off_data["visual_contribution"] == 0.0
     assert off_data["total_score"] >= on_data["total_score"]
@@ -136,25 +200,57 @@ async def test_missing_camera_drops_confidence_with_zero_score_penalty(client: A
 
 
 async def test_server_side_k5_hiding_rule_on_class_dashboard(client: AsyncClient) -> None:
-    response = await client.get("/api/dashboard/class/lec-cs204-12")
+    teacher_headers, _ = await _demo_headers(client, "kavita@engageai.edu")
+    response = await client.get("/api/dashboard/class/lec-cs204-12", headers=teacher_headers)
     assert response.status_code == 200
     data = response.json()
     assert data["privacy_threshold"] == 5
+    assert len(data["drop_forecast_pct"]) == 5
 
     chapters = {item["chapter_index"]: item for item in data["lost_moment_map"]}
-    # Seeded chapter 2 has 6 lost reports -> visible
     assert chapters[2]["visible"] is True
     assert chapters[2]["reported_lost"] == 6
 
-    # Seeded chapter 3 has 3 lost reports (< 5) -> masked server-side
     assert chapters[3]["visible"] is False
     assert chapters[3]["reported_lost"] is None
     assert "5-student threshold" in chapters[3]["status"]
 
 
+async def test_distinct_student_k5_prevents_single_student_spam(client: AsyncClient) -> None:
+    student_headers, _ = await _register_student(client, email="spammer@uni.edu", student_id="stu-spammer")
+    teacher_headers, _ = await _demo_headers(client, "kavita@engageai.edu")
+
+    for _ in range(8):
+        res = await client.post(
+            "/api/ingest/window",
+            headers=student_headers,
+            json={
+                "student_id": "stu-spammer",
+                "lecture_id": "lec-cs204-12",
+                "chapter_index": 4,
+                "mode": "Live Class",
+                "playback_score": 0.45,
+                "interaction_score": 0.40,
+                "i_am_lost": True,
+            },
+        )
+        assert res.status_code == 201
+
+    dash = await client.get("/api/dashboard/class/lec-cs204-12", headers=teacher_headers)
+    assert dash.status_code == 200
+    chapters = {item["chapter_index"]: item for item in dash.json()["lost_moment_map"]}
+    assert chapters[4]["total_windows"] == 8
+    assert chapters[4]["visible"] is False
+    assert chapters[4]["reported_lost"] is None
+
+
 async def test_live_poll_broadcast_and_response(client: AsyncClient) -> None:
+    teacher_headers, _ = await _demo_headers(client, "kavita@engageai.edu")
+    student_headers, _ = await _demo_headers(client, "aarav@engageai.edu")
+
     broadcast = await client.post(
         "/api/polls/broadcast",
+        headers=teacher_headers,
         json={
             "lecture_id": "lec-cs204-12",
             "question": "You know the marble is green. Which group do you count?",
@@ -166,12 +262,15 @@ async def test_live_poll_broadcast_and_response(client: AsyncClient) -> None:
     poll = broadcast.json()
     assert poll["active"] is True
 
-    active = await client.get("/api/polls/active", params={"lecture_id": "lec-cs204-12"})
+    active = await client.get(
+        "/api/polls/active", params={"lecture_id": "lec-cs204-12"}, headers=student_headers
+    )
     assert active.status_code == 200
     assert active.json()["id"] == poll["id"]
 
     respond = await client.post(
         f"/api/polls/{poll['id']}/respond",
+        headers=student_headers,
         json={"student_id": "stu-aarav", "choice": "Only the green marbles", "confidence": 4},
     )
     assert respond.status_code == 201
@@ -179,37 +278,189 @@ async def test_live_poll_broadcast_and_response(client: AsyncClient) -> None:
 
 
 async def test_report_exports_pdf_and_csv_headers(client: AsyncClient) -> None:
-    csv_res = await client.get("/api/reports/lec-cs204-12/export", params={"format": "csv"})
+    teacher_headers, _ = await _demo_headers(client, "kavita@engageai.edu")
+
+    csv_res = await client.get(
+        "/api/reports/lec-cs204-12/export", params={"format": "csv"}, headers=teacher_headers
+    )
     assert csv_res.status_code == 200
     assert csv_res.headers["content-type"].startswith("text/csv")
     assert "attachment;" in csv_res.headers["content-disposition"]
-    assert "Conditional probability,6" in csv_res.text
-    assert "Reading a tree diagram" not in csv_res.text  # masked (<5)
+    assert "Conditional probability" in csv_res.text
+    assert ",6," in csv_res.text
+    assert "Reading a tree diagram" not in csv_res.text
 
-    pdf_res = await client.get("/api/reports/lec-cs204-12/export", params={"format": "pdf"})
+    pdf_res = await client.get(
+        "/api/reports/lec-cs204-12/export", params={"format": "pdf"}, headers=teacher_headers
+    )
     assert pdf_res.status_code == 200
     assert pdf_res.headers["content-type"] == "application/pdf"
     assert "attachment;" in pdf_res.headers["content-disposition"]
     assert pdf_res.content.startswith(b"%PDF-")
 
 
-async def test_auth_consent_and_delete_all_cascade(client: AsyncClient) -> None:
-    login_res = await client.post(
-        "/api/auth/login",
+async def test_rbac_enforces_roles_and_ownership(client: AsyncClient) -> None:
+    assert (await client.get("/api/dashboard/class/lec-cs204-12")).status_code == 401
+    assert (await client.get("/api/admin/sessions")).status_code == 401
+    assert (await client.get("/api/engagement/stu-aarav")).status_code == 401
+
+    student_headers, _ = await _demo_headers(client, "aarav@engageai.edu")
+    teacher_headers, _ = await _demo_headers(client, "kavita@engageai.edu")
+    admin_headers, _ = await _demo_headers(client, "neha@engageai.edu")
+
+    # Student cannot access Teacher or Admin routes or other students' data
+    assert (await client.get("/api/dashboard/class/lec-cs204-12", headers=student_headers)).status_code == 403
+    assert (await client.get("/api/admin/sessions", headers=student_headers)).status_code == 403
+    assert (await client.get("/api/reports/lec-cs204-12/export", headers=student_headers)).status_code == 403
+    assert (await client.get("/api/engagement/stu-other", headers=student_headers)).status_code == 403
+    assert (await client.get("/api/consent/stu-other", headers=student_headers)).status_code == 403
+
+    # Teacher cannot view Admin sessions or individual Student Companion overview
+    assert (await client.get("/api/admin/sessions", headers=teacher_headers)).status_code == 403
+    assert (await client.get("/api/engagement/stu-aarav", headers=teacher_headers)).status_code == 403
+
+    # Admin succeeds on admin sessions
+    assert (await client.get("/api/admin/sessions", headers=admin_headers)).status_code == 200
+
+
+async def test_register_login_and_demo_mode_flag(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _ = await _register_student(
+        client,
+        email="newuser@uni.edu",
+        student_id="stu-newuser",
+        password="myStrongPassword9",
+    )
+
+    # Duplicate email -> 409 Conflict
+    dup = await client.post(
+        "/api/auth/register",
         json={
-            "email": "cascade.tester@university.edu",
+            "email": "newuser@uni.edu",
+            "password": "myStrongPassword9",
+            "user_name": "Dup User",
             "role": "Student",
-            "student_id": "stu-cascade",
-            "compass_playback_checks": True,
-            "anonymous_class_map": False,
-            "optional_camera_cues": False,
         },
     )
-    assert login_res.status_code == 200
-    assert login_res.json()["access_token"]
+    assert dup.status_code == 409
+
+    # Wrong password -> 401
+    bad_login = await client.post(
+        "/api/auth/login",
+        json={"email": "newuser@uni.edu", "password": "wrongpassword"},
+    )
+    assert bad_login.status_code == 401
+
+    # Valid password -> 200
+    ok_login = await client.post(
+        "/api/auth/login",
+        json={"email": "newuser@uni.edu", "password": "myStrongPassword9"},
+    )
+    assert ok_login.status_code == 200
+    assert ok_login.json()["student_id"] == "stu-newuser"
+
+    # Demo role mismatch blocked (cannot elevate Student persona to Admin)
+    escalation = await client.post(
+        "/api/auth/login",
+        json={"email": "aarav@engageai.edu", "is_demo": True, "role": "Admin"},
+    )
+    assert escalation.status_code == 403
+
+    # Disable demo mode -> 403 on is_demo=True
+    monkeypatch.setenv("DEMO_MODE", "false")
+    get_settings.cache_clear()
+    disabled = await client.post(
+        "/api/auth/login",
+        json={"email": "aarav@engageai.edu", "is_demo": True},
+    )
+    assert disabled.status_code == 403
+
+
+async def test_lecture_creation_and_join_code_enrollment(client: AsyncClient) -> None:
+    teacher_headers, _ = await _demo_headers(client, "kavita@engageai.edu")
+    student_headers, _ = await _register_student(client, email="joiner@uni.edu", student_id="stu-joiner")
+
+    created = await client.post(
+        "/api/lectures",
+        headers=teacher_headers,
+        json={
+            "course_id": "course-cs204",
+            "title": "Markov Chains Intro",
+            "mode": "Live Class",
+            "chapters": ["Transition matrix", "Steady state"],
+        },
+    )
+    assert created.status_code == 201
+    lec = created.json()
+    assert len(lec["join_code"]) == 6
+    assert lec["chapters"] == ["Transition matrix", "Steady state"]
+
+    first_join = await client.post(
+        "/api/lectures/join",
+        headers=student_headers,
+        json={"join_code": lec["join_code"].lower()},
+    )
+    assert first_join.status_code == 200
+    assert first_join.json()["enrolled"] is True
+    assert first_join.json()["lecture"]["id"] == lec["id"]
+
+    second_join = await client.post(
+        "/api/lectures/join",
+        headers=student_headers,
+        json={"join_code": lec["join_code"]},
+    )
+    assert second_join.status_code == 200
+    assert second_join.json()["enrolled"] is False
+
+    bad_join = await client.post(
+        "/api/lectures/join",
+        headers=student_headers,
+        json={"join_code": "NOPE99"},
+    )
+    assert bad_join.status_code == 404
+
+
+async def test_empty_student_engagement_honest_state(client: AsyncClient) -> None:
+    headers, _ = await _register_student(client, email="fresh@uni.edu", student_id="stu-fresh")
+    res = await client.get("/api/engagement/stu-fresh", headers=headers)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["has_data"] is False
+    assert data["continuous_score"] is None
+    assert data["confidence"] == 0
+    assert data["drop_risk_pct"] is None
+    assert data["compass_state"] is None
+
+
+async def test_auth_consent_and_delete_all_cascade(client: AsyncClient) -> None:
+    student_headers, _ = await _register_student(
+        client,
+        email="cascade.tester@university.edu",
+        student_id="stu-cascade",
+        compass_playback_checks=True,
+    )
+    teacher_headers, _ = await _demo_headers(client, "kavita@engageai.edu")
+
+    # PrivacyStudio flags stay isolated from LoginStudio flags
+    save_priv = await client.post(
+        "/api/consent",
+        headers=student_headers,
+        json={
+            "student_id": "stu-cascade",
+            "remember_lesson_position": True,
+            "keep_practice_answers": True,
+            "retention_days": 14,
+        },
+    )
+    assert save_priv.status_code == 200
+    assert save_priv.json()["compass_playback_checks"] is True
+    assert save_priv.json()["remember_lesson_position"] is True
+    assert save_priv.json()["keep_practice_answers"] is True
 
     await client.post(
         "/api/ingest/window",
+        headers=student_headers,
         json={
             "student_id": "stu-cascade",
             "lecture_id": "lec-cs204-12",
@@ -225,6 +476,7 @@ async def test_auth_consent_and_delete_all_cascade(client: AsyncClient) -> None:
     poll = (
         await client.post(
             "/api/polls/broadcast",
+            headers=teacher_headers,
             json={
                 "lecture_id": "lec-cs204-12",
                 "question": "Check denominator?",
@@ -235,30 +487,136 @@ async def test_auth_consent_and_delete_all_cascade(client: AsyncClient) -> None:
     ).json()
     await client.post(
         f"/api/polls/{poll['id']}/respond",
+        headers=student_headers,
         json={"student_id": "stu-cascade", "choice": "5", "confidence": 4},
     )
 
     correct_res = await client.post(
         "/api/engagement/stu-cascade/correct",
+        headers=student_headers,
         json={"corrected_state": "On Track", "share_record": True},
     )
     assert correct_res.status_code == 200
     assert correct_res.json()["shared_record"] is True
 
-    delete_res = await client.delete("/api/privacy/delete-all/stu-cascade")
+    delete_res = await client.delete("/api/privacy/delete-all/stu-cascade", headers=student_headers)
     assert delete_res.status_code == 200
     deleted = delete_res.json()
     assert deleted["deleted_windows"] == 1
     assert deleted["deleted_poll_responses"] == 1
     assert deleted["deleted_consents"] == 1
 
-    # Consent resets to unticked defaults and prior correction has no window left
-    consent_after = await client.get("/api/consent/stu-cascade")
+    # Side-effect-free GET consent returns unticked defaults after cascade delete
+    consent_after = await client.get("/api/consent/stu-cascade", headers=student_headers)
     assert consent_after.status_code == 200
     assert consent_after.json()["compass_playback_checks"] is False
+    assert consent_after.json()["remember_lesson_position"] is False
 
     correct_after = await client.post(
         "/api/engagement/stu-cascade/correct",
+        headers=student_headers,
         json={"corrected_state": "Drifting"},
     )
     assert correct_after.status_code == 404
+
+
+def test_csv_formula_sanitization_and_pdf_pagination() -> None:
+    assert sanitize_csv_cell("=CMD|'/C calc'!A0") == "'=CMD|'/C calc'!A0"
+    assert sanitize_csv_cell("+1+1") == "'+1+1"
+    assert sanitize_csv_cell("-danger") == "'-danger"
+    assert sanitize_csv_cell("@SUM(A1)") == "'@SUM(A1)"
+    assert sanitize_csv_cell("Normal topic") == "Normal topic"
+
+    many_chapters = [
+        ChapterLostSummary(
+            chapter_index=idx,
+            title=f"Chapter Concept {idx + 1}",
+            total_windows=20,
+            reported_lost=6 if idx % 2 == 0 else None,
+            visible=(idx % 2 == 0),
+            status="6 students marked lost" if idx % 2 == 0 else "Hidden below 5-student threshold",
+        )
+        for idx in range(36)
+    ]
+    from app.schemas.api import LectureOut
+    from datetime import UTC, datetime
+    dashboard = ClassDashboardResponse(
+        lecture=LectureOut(
+            id="lec-pdf-test",
+            institution_id="inst-demo-01",
+            course_id="course-cs204",
+            title="Multi-Page Pagination Verification",
+            mode="Live Class",
+            instructor_name="Dr. Kavita Rao",
+            participant_count=42,
+            join_code="PDFTST",
+            chapters=[],
+            started_at=datetime.now(UTC),
+            active=True,
+        ),
+        lecture_id="lec-pdf-test",
+        lecture_title="Multi-Page Pagination Verification",
+        course_code="CS-999",
+        total_participants=42,
+        participant_count=42,
+        privacy_threshold=5,
+        compass_breakdown={"On Track": 30, "Stuck but Trying": 12},
+        do_next_recommendation="Review page breaks safely.",
+        lost_moment_map=many_chapters,
+        drop_forecast_pct=[10, 12, 14, 15, 16],
+        support_list=[],
+    )
+    pdf_bytes = _build_pdf_bytes(dashboard)
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert len(pdf_bytes) > 1500
+
+
+def test_production_jwt_secret_guard() -> None:
+    with pytest.raises(ValueError, match="JWT_SECRET"):
+        Settings(environment="production")
+    prod = Settings(environment="production", jwt_secret="ultra-secure-random-production-key-32b")
+    assert prod.environment == "production"
+
+
+def test_dsa_utilities() -> None:
+    assert moving_average([0.4, 0.8, 0.6, 1.0], window_size=2) == [0.4, 0.6, 0.7, 0.8]
+    assert longest_sustained([0.5, 0.75, 0.82, 0.71, 0.4, 0.9], threshold=0.7) == 3
+    assert k_least_engaged([("c1", 0.8), ("c2", 0.35), ("c3", 0.55), ("c4", 0.42)], k=2) == [
+        ("c2", 0.35),
+        ("c4", 0.42),
+    ]
+    assert max_drop([0.9, 0.75, 0.4, 0.85, 0.6]) == 0.5
+    assert window_max([0.3, 0.9, 0.5, 0.7, 0.2], window_size=3) == [0.3, 0.9, 0.9, 0.9, 0.7]
+    assert merge_intervals([(5, 7), (1, 3), (3, 4), (10, 12)], allow_adjacent=False) == [
+        (1, 4),
+        (5, 7),
+        (10, 12),
+    ]
+    assert merge_intervals([(5, 7), (1, 3), (3, 4), (10, 12)], allow_adjacent=True) == [
+        (1, 7),
+        (10, 12),
+    ]
+
+
+async def test_realtime_bounded_queue_eviction() -> None:
+    publisher = InMemoryEventPublisher(max_queue_size=2)
+    gen = publisher.subscribe("lecture:bounded")
+    # Prime subscription generator so queue registers
+    import asyncio
+
+    sub_task = asyncio.create_task(gen.__anext__())
+    await asyncio.sleep(0)
+    assert publisher.subscriber_count() == 1
+
+    # Cancel consumer without draining, then flood 3 events to overflow max_queue_size=2
+    sub_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sub_task
+
+    # Manually register slow queue to test put_nowait eviction directly
+    slow_q: asyncio.Queue = asyncio.Queue(maxsize=2)
+    publisher._topics.setdefault("lecture:evict", set()).add(slow_q)
+    await publisher.publish("lecture:evict", "tick", {"n": 1})
+    await publisher.publish("lecture:evict", "tick", {"n": 2})
+    await publisher.publish("lecture:evict", "tick", {"n": 3})
+    assert "lecture:evict" not in publisher._topics

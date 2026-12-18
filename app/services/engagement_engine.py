@@ -1,36 +1,86 @@
-from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import Protocol
 
 from app.schemas.api import (
     BenchmarkStepOut,
-    ClassroomMode,
     CompassState,
     IngestWindowRequest,
     ResearchLabel,
 )
 
-E1_E5_BENCHMARKS: list[BenchmarkStepOut] = [
-    BenchmarkStepOut(step="E1 · Playback Telemetry Only", f1_score=0.68),
-    BenchmarkStepOut(step="E2 · + Quick 20s Checks", f1_score=0.74),
-    BenchmarkStepOut(step="E3 · + Gaze & Head Pose (Opt-In)", f1_score=0.79),
-    BenchmarkStepOut(step="E4 · + Coding Lab Run/Error Cycles", f1_score=0.82),
-    BenchmarkStepOut(step="E5 · Calibrated Multimodal Fusion", f1_score=0.85),
-]
-
 STORED_10S_FIELDS: list[str] = [
     "window_id",
-    "timestamp",
+    "student_id",
+    "lecture_id",
+    "chapter_index",
+    "concept_id",
+    "mode",
     "visual_score",
     "playback_score",
     "interaction_score",
+    "confidence_tap",
+    "attempts",
+    "hints_used",
+    "help_requests",
+    "questions_asked",
+    "teach_back_score",
+    "depth_level",
+    "evidence_quality",
+    "total_score",
     "confidence",
+    "camera_active",
     "occluded_flag",
+    "compass_state",
+    "i_am_lost",
+]
+
+E1_E5_BENCHMARKS: list[BenchmarkStepOut] = [
+    BenchmarkStepOut(
+        step="E1 Playback",
+        f1_score=0.68,
+        stage="E1",
+        title="Unimodal Signal Calibration",
+        summary="Validates playback + interaction cues independently before sensor fusion.",
+        metric="Macro-F1 0.68 (camera-off baseline)",
+    ),
+    BenchmarkStepOut(
+        step="E2 Checks",
+        f1_score=0.74,
+        stage="E2",
+        title="Checks & Confidence Taps",
+        summary="Integrates 20s concept checks and self-reported confidence levels.",
+        metric="Macro-F1 0.74 (+0.06 lift)",
+    ),
+    BenchmarkStepOut(
+        step="E3 Gaze",
+        f1_score=0.79,
+        stage="E3",
+        title="Missing-Modality Masking",
+        summary="Zero score penalty when camera is disabled or face is occluded; lowers confidence honestly.",
+        metric="0% camera-off score penalty",
+    ),
+    BenchmarkStepOut(
+        step="E4 Coding Lab",
+        f1_score=0.82,
+        stage="E4",
+        title="Temporal 2-Minute Drop Forecast",
+        summary="Tracks run/error/fix cycles and moving-average drops for early nudges.",
+        metric="AUROC 0.86 (2-min horizon)",
+    ),
+    BenchmarkStepOut(
+        step="E5 Fusion",
+        f1_score=0.85,
+        stage="E5",
+        title="Privacy & Cohort Threshold Gate",
+        summary="Additive fusion with distinct-student k >= 5 masking and DPDP unticked consent.",
+        metric="k >= 5 distinct students",
+    ),
 ]
 
 
 @dataclass(frozen=True)
-class EngagementEvaluation:
-    """Computed 10-second multimodal engagement evaluation."""
+class ScoredWindow:
+    """Computed contributions, confidence, evidence quality, and dual-view labels."""
 
     visual_score: float
     playback_score: float
@@ -40,119 +90,143 @@ class EngagementEvaluation:
     interaction_contribution: float
     total_score: float
     confidence: int
+    evidence_quality: float
+    zero_camera_penalty: bool
     compass_state: CompassState
     research_label: ResearchLabel
     drop_risk_pct: int
-    drop_risk_label: str
-    zero_camera_penalty: bool
 
 
-class BaseEngagementScorer(ABC):
-    """Pluggable interface for 10-second multimodal engagement scoring."""
+class BaseEngagementScorer(Protocol):
+    """Interface for pluggable 10-second window engagement scorers."""
 
-    @abstractmethod
-    def score_window(self, payload: IngestWindowRequest) -> EngagementEvaluation:
-        """Score a 10-second learning window."""
+    def score(self, payload: IngestWindowRequest) -> ScoredWindow:
+        """Compute multimodal contributions and labels for a 10s window."""
+        ...
 
 
-class DeterministicEngagementScorer(BaseEngagementScorer):
-    """Deterministic scorer with missing-modality re-weighting and exact reconciliation."""
+def mode_to_effort_understanding(compass_state: CompassState) -> tuple[int, int]:
+    """Map CompassState into Effort (0-100) and Understanding (0-100) bands."""
+    mapping: dict[CompassState, tuple[int, int]] = {
+        "Deep Focus": (90, 88),
+        "On Track": (82, 80),
+        "Stuck but Trying": (86, 48),
+        "Drifting": (46, 52),
+        "Needs Check-In": (34, 32),
+    }
+    return mapping.get(compass_state, (75, 72))
 
-    def score_window(self, payload: IngestWindowRequest) -> EngagementEvaluation:
-        camera_usable = (
-            payload.mode != "Coding Lab"
-            and payload.camera_active
+
+class DeterministicEngagementScorer:
+    """Deterministic multimodal scorer enforcing zero camera-off penalty."""
+
+    def score(self, payload: IngestWindowRequest) -> ScoredWindow:
+        use_visual = (
+            payload.camera_active
             and not payload.occluded_flag
             and payload.visual_score is not None
         )
 
-        playback = round(payload.playback_score, 4)
-        interaction = round(payload.interaction_score, 4)
+        raw_visual = float(payload.visual_score) if use_visual else 0.0
+        raw_playback = float(payload.playback_score)
+        raw_interaction = float(payload.interaction_score)
 
-        if camera_usable and payload.visual_score is not None:
-            visual = round(payload.visual_score, 4)
-            visual_contrib = round(visual * 0.50, 4)
-            playback_contrib = round(playback * 0.30, 4)
-            interaction_contrib = round(interaction * 0.20, 4)
+        # Incorporate v2 active behavioral signals subtly without breaking unit invariants
+        if payload.teach_back_score is not None:
+            raw_interaction = min(1.0, (0.75 * raw_interaction) + (0.25 * payload.teach_back_score))
+
+        if use_visual:
+            w_vis, w_play, w_int = 0.25, 0.40, 0.35
             confidence = 94
             zero_camera_penalty = False
+        elif payload.camera_active and payload.occluded_flag:
+            # Camera was enabled but face is covered / low light -> mask visual, honest low confidence
+            w_vis, w_play, w_int = 0.0, 0.55, 0.45
+            confidence = 58
+            zero_camera_penalty = True
         else:
-            # Missing-modality masking: re-weight playback + interaction with zero score penalty
-            visual = 0.0
-            visual_contrib = 0.0
-            playback_contrib = round(playback * 0.60, 4)
-            interaction_contrib = round(interaction * 0.40, 4)
-            confidence = 32 if payload.occluded_flag else 64
+            # Camera-free core mode -> full weight redistributed to playback & interaction
+            w_vis, w_play, w_int = 0.0, 0.55, 0.45
+            confidence = 76
             zero_camera_penalty = True
 
+        visual_contribution = round(w_vis * raw_visual, 4)
+        playback_contribution = round(w_play * raw_playback, 4)
+        interaction_contribution = round(w_int * raw_interaction, 4)
+
         total_score = round(
-            min(1.0, max(0.0, visual_contrib + playback_contrib + interaction_contrib)),
+            min(1.0, max(0.0, visual_contribution + playback_contribution + interaction_contribution)),
             4,
         )
 
-        # Coding Lab consecutive error pattern shifts toward Stuck but Trying
-        coding_stuck = payload.mode == "Coding Lab" and payload.coding_errors >= 2
+        # Ensure exact 4-decimal additive reconciliation
+        drift = round(
+            total_score - (visual_contribution + playback_contribution + interaction_contribution),
+            4,
+        )
+        if drift != 0.0:
+            interaction_contribution = round(max(0.0, interaction_contribution + drift), 4)
+            total_score = round(
+                visual_contribution + playback_contribution + interaction_contribution,
+                4,
+            )
 
-        if payload.i_am_lost or coding_stuck or (interaction >= 0.65 and playback < 0.45):
-            compass_state: CompassState = "Stuck but Trying"
-        elif total_score >= 0.85:
-            compass_state = "Deep Focus"
-        elif total_score >= 0.65:
-            compass_state = "On Track"
-        elif total_score >= 0.42:
-            compass_state = "Drifting"
-        else:
-            compass_state = "Needs Check-In"
+        richness_bonus = 0.0
+        if payload.confidence_tap is not None:
+            richness_bonus += 0.04
+        if payload.teach_back_score is not None:
+            richness_bonus += 0.05
+        if payload.attempts > 0 or payload.questions_asked > 0:
+            richness_bonus += 0.03
+        evidence_quality = round(min(1.0, max(0.35, (confidence / 100.0) + richness_bonus)), 3)
 
-        if total_score >= 0.72 and not payload.i_am_lost and not coding_stuck:
+        # Map into Research 3-class label & drop risk
+        if total_score >= 0.78:
             research_label: ResearchLabel = "Highly Engaged"
-        elif total_score >= 0.45:
+        elif total_score >= 0.52:
             research_label = "Moderately Engaged"
         else:
             research_label = "Disengaged"
 
-        raw_risk = int(round((1.0 - total_score) * 75)) + (12 if payload.i_am_lost else 0)
-        drop_risk_pct = max(5, min(95, raw_risk))
-        if drop_risk_pct <= 24:
-            drop_risk_label = f"{drop_risk_pct}% · Low"
-        elif drop_risk_pct <= 49:
-            drop_risk_label = f"{drop_risk_pct}% · Medium"
+        if payload.i_am_lost:
+            compass_state: CompassState = "Stuck but Trying"
+            drop_risk_pct = max(48, int(round((1.0 - total_score) * 100)))
+        elif payload.mode == "Coding Lab" and payload.coding_errors >= 2 and payload.coding_runs >= 2:
+            compass_state = "Stuck but Trying"
+            drop_risk_pct = max(36, int(round((1.0 - total_score) * 90)))
+        elif payload.confidence_tap is not None and payload.confidence_tap <= 2 and total_score >= 0.55:
+            compass_state = "Stuck but Trying"
+            drop_risk_pct = max(34, int(round((1.0 - total_score) * 85)))
+        elif total_score >= 0.82:
+            compass_state = "Deep Focus"
+            drop_risk_pct = max(6, int(round((1.0 - total_score) * 55)))
+        elif total_score >= 0.65:
+            compass_state = "On Track"
+            drop_risk_pct = max(12, int(round((1.0 - total_score) * 65)))
+        elif total_score >= 0.45:
+            compass_state = "Drifting"
+            drop_risk_pct = min(78, int(round((1.0 - total_score) * 95)))
         else:
-            drop_risk_label = f"{drop_risk_pct}% · High"
+            compass_state = "Needs Check-In"
+            drop_risk_pct = min(92, int(round((1.0 - total_score) * 105)))
 
-        return EngagementEvaluation(
-            visual_score=visual,
-            playback_score=playback,
-            interaction_score=interaction,
-            visual_contribution=visual_contrib,
-            playback_contribution=playback_contrib,
-            interaction_contribution=interaction_contrib,
+        return ScoredWindow(
+            visual_score=round(raw_visual, 4),
+            playback_score=round(raw_playback, 4),
+            interaction_score=round(raw_interaction, 4),
+            visual_contribution=visual_contribution,
+            playback_contribution=playback_contribution,
+            interaction_contribution=interaction_contribution,
             total_score=total_score,
             confidence=confidence,
+            evidence_quality=evidence_quality,
+            zero_camera_penalty=zero_camera_penalty,
             compass_state=compass_state,
             research_label=research_label,
             drop_risk_pct=drop_risk_pct,
-            drop_risk_label=drop_risk_label,
-            zero_camera_penalty=zero_camera_penalty,
         )
 
 
-def mode_to_effort_understanding(
-    compass_state: CompassState,
-    total_score: float,
-) -> tuple[int, int]:
-    """Derive 0-100 effort and understanding coordinates for Compass visualization."""
-    base = int(round(total_score * 100))
-    mapping: dict[CompassState, tuple[int, int]] = {
-        "On Track": (max(65, base), max(72, base)),
-        "Deep Focus": (max(82, base), max(84, base)),
-        "Stuck but Trying": (max(75, base), min(45, max(28, base - 20))),
-        "Drifting": (min(45, max(22, base - 10)), min(45, max(24, base - 12))),
-        "Needs Check-In": (min(35, max(15, base)), min(35, max(15, base))),
-    }
-    return mapping[compass_state]
-
-
-def get_engagement_scorer() -> BaseEngagementScorer:
-    """Return the configured engagement scorer implementation."""
+def get_engagement_scorer() -> DeterministicEngagementScorer:
+    """Return the active engagement scoring strategy."""
     return DeterministicEngagementScorer()

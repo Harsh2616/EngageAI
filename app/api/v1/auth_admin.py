@@ -1,11 +1,19 @@
-import re
+from typing import cast
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import create_access_token
+from app.core.security import (
+    RoleType,
+    TokenPayload,
+    create_access_token,
+    hash_password,
+    require_role,
+    verify_password,
+)
 from app.repositories.analytics_repo import AnalyticsRepository
 from app.schemas.api import (
     ConsentUpdateRequest,
@@ -13,79 +21,196 @@ from app.schemas.api import (
     LMSConnectRequest,
     LoginRequest,
     LoginResponse,
+    RegisterRequest,
     UserSessionOut,
 )
 
-router = APIRouter()
+router = APIRouter(tags=["auth-admin"])
 
 
-def _derive_student_id(email: str, explicit_id: str | None) -> str:
-    if explicit_id:
-        return explicit_id
-    slug = re.sub(r"[^a-z0-9]+", "-", email.lower().split("@")[0]).strip("-")
-    return f"stu-{slug or 'demo'}"
-
-
-@router.post("/auth/login", response_model=LoginResponse)
-async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)) -> LoginResponse:
-    """Issue a stateless JWT and optionally store first-run consent flags."""
+@router.post("/auth/register", response_model=LoginResponse, status_code=status.HTTP_201_CREATED)
+async def register_account(
+    payload: RegisterRequest,
+    db: AsyncSession = Depends(get_db),
+) -> LoginResponse:
+    """Create a new institution account with PBKDF2-hashed credentials and unticked consent."""
     settings = get_settings()
     repo = AnalyticsRepository(db)
-    user_name = payload.user_name or payload.email.split("@")[0].replace(".", " ").title()
-    student_id = _derive_student_id(payload.email, payload.student_id)
 
-    session = await repo.create_user_session(
-        user_name=user_name,
-        email=payload.email,
-        role=payload.role,
+    existing = await repo.get_user_by_email(settings.institution_id, payload.email)
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        )
+
+    student_id = payload.student_id or (
+        f"stu-{uuid4().hex[:8]}" if payload.role == "Student" else f"usr-{uuid4().hex[:8]}"
     )
+    account = await repo.create_user_account(
+        institution_id=settings.institution_id,
+        email=payload.email,
+        user_name=payload.user_name,
+        role=payload.role,
+        student_id=student_id,
+        password_hash=hash_password(payload.password),
+    )
+
     if payload.role == "Student":
         await repo.save_consent(
+            settings.institution_id,
             ConsentUpdateRequest(
-                student_id=student_id,
+                student_id=account.student_id,
                 compass_playback_checks=payload.compass_playback_checks,
                 anonymous_class_map=payload.anonymous_class_map,
                 optional_camera_cues=payload.optional_camera_cues,
-                retention_days=30,
-            )
+            ),
         )
 
-    token = create_access_token(
-        subject=student_id,
-        role=payload.role,
+    session = await repo.create_user_session(
         institution_id=settings.institution_id,
+        user_name=account.user_name,
+        email=account.email,
+        role=account.role,
+    )
+    role_literal = cast(RoleType, account.role)
+    token = create_access_token(
+        subject=account.student_id,
+        role=role_literal,
+        user_name=account.user_name,
+        student_id=account.student_id,
+        institution_id=settings.institution_id,
+        session_id=session.id,
     )
     return LoginResponse(
         access_token=token,
         session_id=session.id,
-        role=payload.role,
-        user_name=user_name,
-        student_id=student_id,
+        role=role_literal,
+        user_name=account.user_name,
+        student_id=account.student_id,
+        email=account.email,
+        institution_id=settings.institution_id,
+    )
+
+
+@router.post("/auth/login", response_model=LoginResponse)
+async def login_account(
+    payload: LoginRequest,
+    db: AsyncSession = Depends(get_db),
+) -> LoginResponse:
+    """Authenticate an existing account (or seeded demo persona when DEMO_MODE is enabled)."""
+    settings = get_settings()
+    repo = AnalyticsRepository(db)
+
+    account = await repo.get_user_by_email(settings.institution_id, payload.email)
+
+    if payload.is_demo:
+        if not settings.demo_mode:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="One-click demo sign-in is disabled when DEMO_MODE=false.",
+            )
+        if account is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Unknown demo persona.",
+            )
+        if payload.role is not None and payload.role != account.role:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Requested role does not match the demo account's assigned role.",
+            )
+    else:
+        if account is None or not payload.password or not verify_password(payload.password, account.password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid email or password.",
+            )
+
+    if (
+        account.role == "Student"
+        and any(
+            flag is not None
+            for flag in (
+                payload.compass_playback_checks,
+                payload.anonymous_class_map,
+                payload.optional_camera_cues,
+            )
+        )
+    ):
+        await repo.save_consent(
+            settings.institution_id,
+            ConsentUpdateRequest(
+                student_id=account.student_id,
+                compass_playback_checks=payload.compass_playback_checks,
+                anonymous_class_map=payload.anonymous_class_map,
+                optional_camera_cues=payload.optional_camera_cues,
+            ),
+        )
+
+    session = await repo.create_user_session(
+        institution_id=settings.institution_id,
+        user_name=account.user_name,
+        email=account.email,
+        role=account.role,
+    )
+    role_literal = cast(RoleType, account.role)
+    token = create_access_token(
+        subject=account.student_id,
+        role=role_literal,
+        user_name=account.user_name,
+        student_id=account.student_id,
+        institution_id=settings.institution_id,
+        session_id=session.id,
+    )
+    return LoginResponse(
+        access_token=token,
+        session_id=session.id,
+        role=role_literal,
+        user_name=account.user_name,
+        student_id=account.student_id,
+        email=account.email,
         institution_id=settings.institution_id,
     )
 
 
 @router.get("/admin/sessions", response_model=list[UserSessionOut])
-async def list_sessions(db: AsyncSession = Depends(get_db)) -> list[UserSessionOut]:
-    """List institutional sessions without video or private learning notes."""
+async def list_sessions(
+    user: TokenPayload = Depends(require_role("Admin")),
+    db: AsyncSession = Depends(get_db),
+) -> list[UserSessionOut]:
+    """List active and historical user sessions for the institution (Admin only)."""
     repo = AnalyticsRepository(db)
-    sessions = await repo.list_user_sessions()
+    sessions = await repo.list_user_sessions(user.institution_id)
     return [UserSessionOut.model_validate(item) for item in sessions]
 
 
 @router.delete("/admin/sessions/{session_id}", response_model=UserSessionOut)
-async def sign_out_session(session_id: str, db: AsyncSession = Depends(get_db)) -> UserSessionOut:
-    """Mark an active user session as signed out."""
+async def terminate_session(
+    session_id: str,
+    user: TokenPayload = Depends(require_role("Admin")),
+    db: AsyncSession = Depends(get_db),
+) -> UserSessionOut:
+    """Sign out / deactivate a session from Admin Studio (Admin only)."""
     repo = AnalyticsRepository(db)
-    session = await repo.end_user_session(session_id)
-    if session is None:
+    ended = await repo.end_user_session(user.institution_id, session_id)
+    if ended is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found.")
-    return UserSessionOut.model_validate(session)
+    return UserSessionOut.model_validate(ended)
 
 
 @router.post("/admin/lms/connect", response_model=LMSConfigOut)
-async def connect_lms(payload: LMSConnectRequest, db: AsyncSession = Depends(get_db)) -> LMSConfigOut:
-    """Save or toggle LTI 1.3 LMS configuration for the institution."""
+async def connect_lms(
+    payload: LMSConnectRequest,
+    user: TokenPayload = Depends(require_role("Admin")),
+    db: AsyncSession = Depends(get_db),
+) -> LMSConfigOut:
+    """Persist LTI 1.3 Moodle/Canvas integration configuration (Admin only)."""
     repo = AnalyticsRepository(db)
-    record = await repo.upsert_lms_config(payload)
-    return LMSConfigOut.model_validate(record)
+    config = await repo.upsert_lms_config(
+        institution_id=user.institution_id,
+        provider=payload.provider,
+        endpoint_url=payload.endpoint_url,
+        connected=payload.connected,
+    )
+    return LMSConfigOut.model_validate(config)

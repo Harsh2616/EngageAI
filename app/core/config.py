@@ -17,15 +17,36 @@ class Settings(BaseSettings):
 
     app_name: str = "EngageAI API"
     app_version: str = "1.0.0"
+    environment: str = "development"
+    demo_mode: bool = True
     database_url: str = "sqlite+aiosqlite:///./engageai.db"
     allowed_origins: Annotated[list[str], NoDecode] = Field(
-        default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
+        default_factory=lambda: [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:8443",
+            "http://127.0.0.1:8443",
+        ]
     )
     jwt_secret: str = "engageai-dev-secret-change-in-prod"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 480
     min_privacy_group_size: int = Field(default=5, ge=5)
     institution_id: str = "inst-demo-01"
+    max_request_bytes: int = 1_048_576
+    rate_limit_per_minute: int = 120
+
+    from pydantic import model_validator as _model_validator
+
+    @_model_validator(mode="after")
+    def _validate_settings(self) -> "Settings":
+        if self.environment not in {"development", "test", "production"}:
+            raise ValueError("environment must be one of: development, test, production")
+        if self.environment == "production" and self.jwt_secret == "engageai-dev-secret-change-in-prod":
+            raise ValueError("JWT_SECRET must be set to a strong secret in production.")
+        return self
+
+    del _model_validator
 
     @field_validator("allowed_origins", mode="before")
     @classmethod
