@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+import app.core.database as db_module
 from app.core.database import get_db
 from app.core.security import TokenPayload, get_current_user, require_role
 from app.models.domain import Course
@@ -128,7 +129,7 @@ async def broadcast_poll(
 
     poll = await repo.create_poll(user.institution_id, payload)
     await event_publisher.publish(
-        topic=f"lecture:{payload.lecture_id}",
+        topic=f"lecture:{user.institution_id}:{payload.lecture_id}",
         event_type="poll_broadcast",
         data=poll.model_dump(mode="json"),
     )
@@ -165,11 +166,18 @@ async def respond_to_poll(
     if saved is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Poll not found.")
 
+    poll_obj, resp = saved
+    await event_publisher.publish(
+        topic=f"lecture:{user.institution_id}:{poll_obj.lecture_id}",
+        event_type="poll_response",
+        data={"lecture_id": poll_obj.lecture_id, "poll_id": poll_id},
+    )
+
     return PollRespondResponse(
         poll_id=poll_id,
-        student_id=saved.student_id,
-        choice=saved.choice,
-        confidence=saved.confidence,
+        student_id=resp.student_id,
+        choice=resp.choice,
+        confidence=resp.confidence,
     )
 
 
@@ -179,11 +187,16 @@ async def stream_lecture_events(
     user: TokenPayload = Depends(get_current_user),
 ) -> AsyncIterator[ServerSentEvent]:
     """Native FastAPI SSE endpoint for live lecture updates (supports ?token= for EventSource)."""
+    async with db_module.async_session_factory() as db:
+        lecture = await AnalyticsRepository(db).get_lecture(user.institution_id, lecture_id)
+    if lecture is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lecture not found.")
+
     yield ServerSentEvent(
         data={"lecture_id": lecture_id, "institution_id": user.institution_id},
         event="connected",
     )
-    async for event in event_publisher.subscribe(f"lecture:{lecture_id}"):
+    async for event in event_publisher.subscribe(f"lecture:{user.institution_id}:{lecture_id}"):
         yield ServerSentEvent(data=event.data, event=event.event_type)
 
 

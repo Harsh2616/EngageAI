@@ -22,6 +22,7 @@ class HealthResponse(BaseModel):
     """Response for GET /api/health."""
 
     status: str
+    demo_mode: bool = True
     components: list[HealthComponent]
     active_sse_subscribers: int
     min_privacy_group_size: int
@@ -35,6 +36,7 @@ class RegisterRequest(BaseModel):
     user_name: str = Field(min_length=2, max_length=120)
     role: RoleType = "Student"
     student_id: str | None = Field(default=None, max_length=64)
+    invite_code: str | None = Field(default=None, max_length=64)
     compass_playback_checks: bool = False
     anonymous_class_map: bool = False
     optional_camera_cues: bool = False
@@ -100,6 +102,24 @@ class LMSConfigOut(BaseModel):
     endpoint_url: str
     connected: bool
     last_synced_at: datetime | None
+
+
+class FairnessGroupOut(BaseModel):
+    """Camera-choice parity breakdown computed from live database windows."""
+
+    title: str
+    value: int = Field(ge=0, le=100)
+    total: str
+    windows: int
+
+
+class AdminFairnessResponse(BaseModel):
+    """Institutional parity metrics comparing camera-off and camera-on support."""
+
+    camera_off_windows: int
+    camera_on_windows: int
+    zero_penalty_compliance_pct: int = Field(ge=0, le=100)
+    groups: list[FairnessGroupOut]
 
 
 class ConsentUpdateRequest(BaseModel):
@@ -415,6 +435,7 @@ class ClassDashboardResponse(BaseModel):
     do_next_recommendation: str
     lost_moment_map: list[ChapterLostSummary]
     drop_forecast_pct: list[int]
+    polls_count: int = 0
     recovered_pct: int | None = None
     merged_struggle_clips: list[RevisitClipOut] = Field(default_factory=list)
     support_list: list[SupportEntryOut]

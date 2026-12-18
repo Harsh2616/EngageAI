@@ -59,7 +59,7 @@ async def ingest_window(
     window = await repo.record_engagement_window(user.institution_id, payload)
 
     await event_publisher.publish(
-        topic=f"lecture:{payload.lecture_id}",
+        topic=f"lecture:{user.institution_id}:{payload.lecture_id}",
         event_type="window_update",
         data={
             "lecture_id": payload.lecture_id,

@@ -440,37 +440,50 @@ class CalibratedMLEngagementScorer:
         if use_visual:
             confidence = 94
             zero_camera_penalty = False
-            prob = float(
-                self._mm_model.predict_proba(
-                    np.array([[raw_visual, raw_playback, raw_interaction, conf_norm, tb_val, err_ratio]])
-                )[0][1]
-            )
             linear = 0.25 * raw_visual + 0.40 * raw_playback + 0.35 * raw_interaction
-            total_score = round(min(1.0, max(0.0, (0.70 * linear) + (0.30 * prob))), 4)
-
-            denom = max(1e-9, linear)
-            visual_contribution = round(total_score * (0.25 * raw_visual / denom), 4)
-            playback_contribution = round(total_score * (0.40 * raw_playback / denom), 4)
-            interaction_contribution = round(total_score - visual_contribution - playback_contribution, 4)
-            if interaction_contribution < 0:
+            if linear <= 0.0:
+                visual_contribution = 0.0
+                playback_contribution = 0.0
                 interaction_contribution = 0.0
-            total_score = round(visual_contribution + playback_contribution + interaction_contribution, 4)
+                total_score = 0.0
+            else:
+                prob = float(
+                    self._mm_model.predict_proba(
+                        np.array([[raw_visual, raw_playback, raw_interaction, conf_norm, tb_val, err_ratio]])
+                    )[0][1]
+                )
+                total_score = round(min(1.0, max(0.0, (0.70 * linear) + (0.30 * prob))), 4)
+
+                denom = max(1e-9, linear)
+                visual_contribution = round(total_score * (0.25 * raw_visual / denom), 4)
+                playback_contribution = round(total_score * (0.40 * raw_playback / denom), 4)
+                interaction_contribution = round(total_score - visual_contribution - playback_contribution, 4)
+                if interaction_contribution < 0:
+                    interaction_contribution = 0.0
+                total_score = round(visual_contribution + playback_contribution + interaction_contribution, 4)
         else:
             confidence = 58 if (payload.camera_active and payload.occluded_flag) else 76
             zero_camera_penalty = True
-            prob = float(
-                self._no_cam_model.predict_proba(
-                    np.array([[raw_playback, raw_interaction, conf_norm, tb_val, err_ratio]])
-                )[0][1]
-            )
             linear = 0.55 * raw_playback + 0.45 * raw_interaction
-            # Ensure zero camera-off penalty relative to baseline
-            total_score = round(min(1.0, max(linear, (0.70 * linear) + (0.30 * prob))), 4)
-            denom = max(1e-9, linear)
             visual_contribution = 0.0
-            playback_contribution = round(total_score * (0.55 * raw_playback / denom), 4)
-            interaction_contribution = round(total_score - playback_contribution, 4)
-            total_score = round(playback_contribution + interaction_contribution, 4)
+            if linear <= 0.0:
+                playback_contribution = 0.0
+                interaction_contribution = 0.0
+                total_score = 0.0
+            else:
+                prob = float(
+                    self._no_cam_model.predict_proba(
+                        np.array([[raw_playback, raw_interaction, conf_norm, tb_val, err_ratio]])
+                    )[0][1]
+                )
+                # Ensure zero camera-off penalty relative to baseline
+                total_score = round(min(1.0, max(linear, (0.70 * linear) + (0.30 * prob))), 4)
+                denom = max(1e-9, linear)
+                playback_contribution = round(total_score * (0.55 * raw_playback / denom), 4)
+                interaction_contribution = round(total_score - playback_contribution, 4)
+                if interaction_contribution < 0:
+                    interaction_contribution = 0.0
+                total_score = round(playback_contribution + interaction_contribution, 4)
 
         richness_bonus = 0.0
         if payload.confidence_tap is not None:

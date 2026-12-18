@@ -525,8 +525,12 @@ def create_app() -> FastAPI:
         if bucket is not None:
             client_ip = request.client.host if request.client else "unknown"
             now_mono = time.monotonic()
-            dq = _RATE_LIMIT_BUCKETS[(client_ip, bucket)]
             cutoff = now_mono - 60.0
+            if len(_RATE_LIMIT_BUCKETS) > 1000:
+                stale_keys = [k for k, v in _RATE_LIMIT_BUCKETS.items() if not v or v[-1] < cutoff]
+                for stale_key in stale_keys:
+                    _RATE_LIMIT_BUCKETS.pop(stale_key, None)
+            dq = _RATE_LIMIT_BUCKETS[(client_ip, bucket)]
             while dq and dq[0] < cutoff:
                 dq.popleft()
             if len(dq) >= settings.rate_limit_per_minute:

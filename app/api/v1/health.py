@@ -29,6 +29,7 @@ async def get_health(db: AsyncSession = Depends(get_db)) -> HealthResponse:
     subscribers = event_publisher.subscriber_count()
     return HealthResponse(
         status="ok" if db_healthy else "degraded",
+        demo_mode=settings.demo_mode,
         components=[
             HealthComponent(title="Server", status="Operational · 99.98% uptime", healthy=True),
             HealthComponent(title="Database", status=db_status, healthy=db_healthy),

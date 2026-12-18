@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
@@ -17,13 +18,47 @@ class Base(DeclarativeBase):
     """Base class for all SQLAlchemy 2.0 ORM models."""
 
 
+def normalize_async_database_url(database_url: str) -> tuple[str, dict[str, Any]]:
+    """Normalize SQLite or Neon/Postgres URLs into async driver form and connect_args."""
+    url = database_url.strip()
+    if url.startswith("sqlite"):
+        return url, {"check_same_thread": False}
+
+    if url.startswith("postgres://"):
+        url = "postgresql+asyncpg://" + url[len("postgres://") :]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+asyncpg://" + url[len("postgresql://") :]
+
+    parsed = urlsplit(url)
+    connect_args: dict[str, Any] = {}
+    kept_params: list[tuple[str, str]] = []
+    for key, val in parse_qsl(parsed.query, keep_blank_values=True):
+        lower = key.lower()
+        if lower == "sslmode":
+            if val.lower() in {"require", "verify-ca", "verify-full"}:
+                connect_args["ssl"] = True
+            elif val.lower() == "disable":
+                connect_args["ssl"] = False
+        elif lower == "channel_binding":
+            # asyncpg does not accept libpq channel_binding query param
+            continue
+        else:
+            kept_params.append((key, val))
+
+    normalized = urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path, urlencode(kept_params), parsed.fragment)
+    )
+    return normalized, connect_args
+
+
 def create_async_engine_for_url(database_url: str) -> AsyncEngine:
     """Build a dual-driver async engine configured for SQLite WAL or Neon PostgreSQL."""
-    is_sqlite = database_url.startswith("sqlite")
+    normalized_url, connect_args = normalize_async_database_url(database_url)
+    is_sqlite = normalized_url.startswith("sqlite")
     kwargs: dict[str, Any] = {"echo": False}
 
     if is_sqlite:
-        kwargs["connect_args"] = {"check_same_thread": False}
+        kwargs["connect_args"] = connect_args
     else:
         kwargs.update(
             {
@@ -32,8 +67,10 @@ def create_async_engine_for_url(database_url: str) -> AsyncEngine:
                 "pool_use_lifo": True,
             }
         )
+        if connect_args:
+            kwargs["connect_args"] = connect_args
 
-    engine = create_async_engine(database_url, **kwargs)
+    engine = create_async_engine(normalized_url, **kwargs)
 
     if is_sqlite:
         @event.listens_for(engine.sync_engine, "connect")

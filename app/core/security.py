@@ -9,8 +9,11 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
 from pydantic import BaseModel
+from sqlalchemy import select
 
 from app.core.config import get_settings
+import app.core.database as db_module
+from app.models.domain import UserSession
 
 RoleType = Literal["Student", "Teacher", "Admin"]
 _PBKDF2_ITERATIONS = 210_000
@@ -118,29 +121,47 @@ def _extract_raw_token(
     return None
 
 
+async def _ensure_session_active(payload: TokenPayload) -> TokenPayload:
+    """Verify the JWT's session_id is still active (rejects Admin-revoked or logged-out tokens)."""
+    async with db_module.async_session_factory() as db:
+        stmt = select(UserSession.active).where(
+            UserSession.institution_id == payload.institution_id,
+            UserSession.id == payload.session_id,
+        )
+        is_active = (await db.execute(stmt)).scalar_one_or_none()
+    if is_active is not True:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has expired or been signed out.",
+        )
+    return payload
+
+
 async def get_optional_user(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
 ) -> TokenPayload | None:
-    """Return TokenPayload if a valid token is present, otherwise None."""
+    """Return TokenPayload if a valid active session token is present, otherwise None."""
     raw = _extract_raw_token(request, credentials)
     if not raw:
         return None
-    return decode_access_token(raw)
+    payload = decode_access_token(raw)
+    return await _ensure_session_active(payload)
 
 
 async def get_current_user(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
 ) -> TokenPayload:
-    """Require an authenticated bearer or ?token= JWT session."""
+    """Require an authenticated, non-revoked bearer or ?token= JWT session."""
     raw = _extract_raw_token(request, credentials)
     if not raw:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required.",
         )
-    return decode_access_token(raw)
+    payload = decode_access_token(raw)
+    return await _ensure_session_active(payload)
 
 
 def require_role(*allowed_roles: RoleType) -> Callable[..., TokenPayload]:

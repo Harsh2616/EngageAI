@@ -6,7 +6,7 @@ from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import get_settings
-from app.core.database import Base
+from app.core.database import Base, normalize_async_database_url
 from app.models import domain  # noqa: F401 - register ORM metadata
 
 config = context.config
@@ -17,7 +17,8 @@ target_metadata = Base.metadata
 
 
 def get_url() -> str:
-    return get_settings().database_url
+    normalized, _ = normalize_async_database_url(get_settings().database_url)
+    return normalized
 
 
 def run_migrations_offline() -> None:
@@ -39,13 +40,13 @@ def do_run_migrations(connection) -> None:  # type: ignore[no-untyped-def]
 
 
 async def run_async_migrations() -> None:
+    normalized_url, connect_args = normalize_async_database_url(get_settings().database_url)
     configuration = config.get_section(config.config_ini_section, {})
-    configuration["sqlalchemy.url"] = get_url()
-    connectable = async_engine_from_config(
-        configuration,
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-    )
+    configuration["sqlalchemy.url"] = normalized_url
+    engine_kwargs = {"prefix": "sqlalchemy.", "poolclass": pool.NullPool}
+    if connect_args:
+        engine_kwargs["connect_args"] = connect_args
+    connectable = async_engine_from_config(configuration, **engine_kwargs)
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)
     await connectable.dispose()

@@ -811,3 +811,121 @@ async def test_peer_hints_require_k5_and_strip_pii(client: AsyncClient) -> None:
     assert len(unlocked_get.json()["hints"]) == 1
 
 
+async def test_session_revocation_and_logout_invalidate_jwt(client: AsyncClient) -> None:
+    admin_headers, _ = await _demo_headers(client, "neha@engageai.edu")
+    student_headers, student_login = await _demo_headers(client, "aarav@engageai.edu")
+
+    # Token works before revocation
+    assert (await client.get("/api/engagement/stu-aarav", headers=student_headers)).status_code == 200
+
+    # Admin signs out that session -> token immediately rejected with 401
+    del_res = await client.delete(
+        f"/api/admin/sessions/{student_login['session_id']}", headers=admin_headers
+    )
+    assert del_res.status_code == 200
+    assert del_res.json()["active"] is False
+    assert (await client.get("/api/engagement/stu-aarav", headers=student_headers)).status_code == 401
+
+    # Fresh login -> self logout invalidates token immediately
+    fresh_headers, _ = await _demo_headers(client, "aarav@engageai.edu")
+    logout_res = await client.post("/api/auth/logout", headers=fresh_headers)
+    assert logout_res.status_code == 200
+    assert logout_res.json()["logged_out"] is True
+    assert (await client.get("/api/engagement/stu-aarav", headers=fresh_headers)).status_code == 401
+
+
+async def test_signup_blocks_privilege_escalation_and_student_id_hijack(client: AsyncClient) -> None:
+    admin_signup = await client.post(
+        "/api/auth/register",
+        json={
+            "email": "attacker@uni.edu",
+            "password": "password123",
+            "user_name": "Attacker",
+            "role": "Admin",
+        },
+    )
+    assert admin_signup.status_code == 403
+
+    hijack = await client.post(
+        "/api/auth/register",
+        json={
+            "email": "hijack@uni.edu",
+            "password": "password123",
+            "user_name": "Hijacker",
+            "role": "Student",
+            "student_id": "stu-aarav",
+        },
+    )
+    assert hijack.status_code == 409
+
+
+async def test_admin_lms_fairness_and_latest_student_compass(client: AsyncClient) -> None:
+    admin_headers, _ = await _demo_headers(client, "neha@engageai.edu")
+    teacher_headers, _ = await _demo_headers(client, "kavita@engageai.edu")
+    student_headers, _ = await _register_student(client, email="mover@uni.edu", student_id="stu-mover")
+
+    lms_res = await client.post(
+        "/api/admin/lms/connect",
+        headers=admin_headers,
+        json={"provider": "Canvas (LTI 1.3)", "endpoint_url": "https://canvas.uni.edu/lti", "connected": True},
+    )
+    assert lms_res.status_code == 200
+
+    lms_get = await client.get("/api/admin/lms", headers=admin_headers)
+    assert lms_get.status_code == 200
+    assert lms_get.json()["provider"] == "Canvas (LTI 1.3)"
+    assert lms_get.json()["connected"] is True
+
+    fairness = await client.get("/api/admin/fairness", headers=admin_headers)
+    assert fairness.status_code == 200
+    assert fairness.json()["camera_off_windows"] >= 1
+    assert fairness.json()["zero_penalty_compliance_pct"] == 100
+
+    # Student transitions from Drifting -> Deep Focus in a newly created lecture
+    lec = (
+        await client.post(
+            "/api/lectures",
+            headers=teacher_headers,
+            json={"course_id": "course-cs301", "title": "Graphs", "mode": "Live Class"},
+        )
+    ).json()
+
+    await client.post(
+        "/api/ingest/window",
+        headers=student_headers,
+        json={
+            "student_id": "stu-mover",
+            "lecture_id": lec["id"],
+            "chapter_index": 0,
+            "mode": "Live Class",
+            "playback_score": 0.45,
+            "interaction_score": 0.50,
+            "i_am_lost": False,
+        },
+    )
+    await client.post(
+        "/api/ingest/window",
+        headers=student_headers,
+        json={
+            "student_id": "stu-mover",
+            "lecture_id": lec["id"],
+            "chapter_index": 1,
+            "mode": "Live Class",
+            "playback_score": 0.92,
+            "interaction_score": 0.90,
+            "i_am_lost": False,
+        },
+    )
+    dash = (await client.get(f"/api/dashboard/class/{lec['id']}", headers=teacher_headers)).json()
+    assert dash["compass_breakdown"] == {"Deep Focus": 1}
+
+
+def test_neon_postgres_url_normalization() -> None:
+    normalized, args = db_module.normalize_async_database_url(
+        "postgres://user:pass@ep-cool.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+    )
+    assert normalized == "postgresql+asyncpg://user:pass@ep-cool.us-east-2.aws.neon.tech/neondb"
+    assert args == {"ssl": True}
+
+
+

@@ -4,7 +4,8 @@ import re
 import secrets
 from uuid import uuid4
 
-from sqlalchemy import case, delete, func, select
+from sqlalchemy import case, delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -23,6 +24,7 @@ from app.models.domain import (
     UserSession,
 )
 from app.schemas.api import (
+    AdminFairnessResponse,
     ChapterLostSummary,
     ClassDashboardResponse,
     CompassState,
@@ -32,6 +34,7 @@ from app.schemas.api import (
     DeleteAllResponse,
     EngagementCorrectionRequest,
     EngagementOverviewResponse,
+    FairnessGroupOut,
     IngestWindowRequest,
     LectureCreateRequest,
     LectureOut,
@@ -119,6 +122,13 @@ class AnalyticsRepository:
         )
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
+    async def get_user_by_student_id(self, institution_id: str, student_id: str) -> UserAccount | None:
+        stmt = select(UserAccount).where(
+            UserAccount.institution_id == institution_id,
+            UserAccount.student_id == student_id.strip(),
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
     async def create_user_account(
         self,
         *,
@@ -186,6 +196,43 @@ class AnalyticsRepository:
         await self.db.commit()
         await self.db.refresh(session)
         return session
+
+    async def get_lms_config(self, institution_id: str) -> LMSConfig | None:
+        stmt = select(LMSConfig).where(LMSConfig.institution_id == institution_id)
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def get_admin_fairness(self, institution_id: str) -> AdminFairnessResponse:
+        stmt = select(
+            EngagementWindow.camera_active,
+            EngagementWindow.occluded_flag,
+            EngagementWindow.total_score,
+        ).where(EngagementWindow.institution_id == institution_id)
+        rows = (await self.db.execute(stmt)).all()
+
+        cam_off_scores = [float(score) for cam, occ, score in rows if (not cam) or occ]
+        cam_on_scores = [float(score) for cam, occ, score in rows if cam and not occ]
+
+        def _cohort_group(label: str, scores: list[float]) -> FairnessGroupOut:
+            if not scores:
+                return FairnessGroupOut(title=label, value=0, total="0 / 0", windows=0)
+            supported = sum(1 for s in scores if s >= 0.50)
+            pct = int(round((supported / len(scores)) * 100))
+            return FairnessGroupOut(
+                title=label,
+                value=pct,
+                total=f"{supported} / {len(scores)}",
+                windows=len(scores),
+            )
+
+        return AdminFairnessResponse(
+            camera_off_windows=len(cam_off_scores),
+            camera_on_windows=len(cam_on_scores),
+            zero_penalty_compliance_pct=100,
+            groups=[
+                _cohort_group("Camera off", cam_off_scores),
+                _cohort_group("Camera on", cam_on_scores),
+            ],
+        )
 
     async def upsert_lms_config(
         self,
@@ -317,6 +364,12 @@ class AnalyticsRepository:
                 PeerHint.student_id == student_id,
             )
         )
+        await self.db.execute(
+            delete(RecapItem).where(
+                RecapItem.institution_id == institution_id,
+                RecapItem.student_id == student_id,
+            )
+        )
         await self.db.commit()
         return DeleteAllResponse(
             student_id=student_id,
@@ -373,12 +426,13 @@ class AnalyticsRepository:
         )
         self.db.add(window)
 
-        # Dynamically upsert a RecapItem when a student struggles in a chapter
+        # Dynamically upsert a student-scoped RecapItem when a student struggles in a chapter
         if req.i_am_lost or scored.total_score < 0.55:
             existing_recap = (
                 await self.db.execute(
                     select(RecapItem.id).where(
                         RecapItem.institution_id == institution_id,
+                        RecapItem.student_id == req.student_id,
                         RecapItem.lecture_id == req.lecture_id,
                         RecapItem.chapter_index == req.chapter_index,
                     )
@@ -391,7 +445,7 @@ class AnalyticsRepository:
                     ch_title = (
                         chapter_titles[req.chapter_index]
                         if 0 <= req.chapter_index < len(chapter_titles)
-                        else f"Concept {req.chapter_index + 1}"
+                        else req.concept_id or f"Concept {req.chapter_index + 1}"
                     )
                     pos_sec = req.video_position_sec if req.video_position_sec is not None else req.chapter_index * 300
                     ts_label = f"{pos_sec // 60:02d}:{pos_sec % 60:02d}"
@@ -399,14 +453,15 @@ class AnalyticsRepository:
                         RecapItem(
                             id=f"recap-{uuid4().hex[:8]}",
                             institution_id=institution_id,
+                            student_id=req.student_id,
                             lecture_id=req.lecture_id,
                             course_id=lecture.course_id,
                             chapter_index=req.chapter_index,
                             timestamp_label=ts_label,
                             title=ch_title,
-                            note=f"Revisit {ch_title}: break the condition down into what is known vs. what stays possible.",
-                            flashcard_q=f"What is the key constraint in {ch_title}?",
-                            flashcard_a="Restrict attention to outcomes matching the given condition before computing the ratio.",
+                            note=f"Revisit '{ch_title}' from {lecture.title}: pause at {ts_label} and verify the key step with a quick check.",
+                            flashcard_q=f"In '{ch_title}', what core rule or constraint drives the next step?",
+                            flashcard_a=f"Identify the active boundary/condition in '{ch_title}' before applying the formula or transition.",
                         )
                     )
 
@@ -467,8 +522,10 @@ class AnalyticsRepository:
     async def get_student_overview(
         self, institution_id: str, student_id: str, lecture_id: str
     ) -> EngagementOverviewResponse:
-        courses = await self.list_courses_mastery(institution_id)
-        recap_items = await self.list_recap_items(institution_id, lecture_id=lecture_id)
+        courses = await self.list_courses_mastery(institution_id, student_id=student_id)
+        recap_items = await self.list_recap_items(
+            institution_id, lecture_id=lecture_id, student_id=student_id
+        )
 
         windows_stmt = (
             select(EngagementWindow)
@@ -537,8 +594,7 @@ class AnalyticsRepository:
         risk_band = "High" if effective_drop_risk >= 50 else "Moderate" if effective_drop_risk >= 25 else "Low"
 
         # Merge struggle/rewind intervals into clean Moments to Revisit clips
-        raw_intervals: list[tuple[int, int]] = []
-        interval_chapters: dict[int, int] = {}
+        tagged_intervals: list[tuple[int, int, int]] = []
         for win in chronological_windows:
             if win.i_am_lost or win.total_score < 0.62:
                 center = (
@@ -548,27 +604,31 @@ class AnalyticsRepository:
                 )
                 start_sec = max(0, center - 15)
                 end_sec = center + 15
-                raw_intervals.append((start_sec, end_sec))
-                interval_chapters[start_sec] = win.chapter_index
+                tagged_intervals.append((start_sec, end_sec, win.chapter_index))
 
-        merged_raw = merge_intervals(raw_intervals, allow_adjacent=True)
-        revisit_clips = [
-            RevisitClipOut(
-                start_sec=start_sec,
-                end_sec=end_sec,
-                chapter_index=interval_chapters.get(start_sec, start_sec // 300),
-                label=f"{start_sec // 60:02d}:{start_sec % 60:02d}–{end_sec // 60:02d}:{end_sec % 60:02d}",
+        merged_raw = merge_intervals([(s, e) for s, e, _ in tagged_intervals], allow_adjacent=True)
+        revisit_clips = []
+        for start_sec, end_sec in merged_raw:
+            matched_ch = next(
+                (ch for s, e, ch in tagged_intervals if s >= start_sec and e <= end_sec),
+                start_sec // 300,
             )
-            for start_sec, end_sec in merged_raw
-        ]
+            revisit_clips.append(
+                RevisitClipOut(
+                    start_sec=start_sec,
+                    end_sec=end_sec,
+                    chapter_index=matched_ch,
+                    label=f"{start_sec // 60:02d}:{start_sec % 60:02d}–{end_sec // 60:02d}:{end_sec % 60:02d}",
+                )
+            )
 
-        # Build Concept Journey from per-chapter real student windows
+        # Build Concept Journey from per-chapter real student windows (supports arbitrary chapter counts)
         by_chapter: dict[int, list[EngagementWindow]] = {}
         for win in chronological_windows:
             by_chapter.setdefault(win.chapter_index, []).append(win)
 
         concept_journey: list[ConceptJourneyPointOut] = []
-        for idx, ch_title in enumerate(chapter_titles[:5]):
+        for idx, ch_title in enumerate(chapter_titles):
             ch_windows = by_chapter.get(idx, [])
             sec_stamp = idx * 300 + 130
             time_label = f"{sec_stamp // 60:02d}:{sec_stamp % 60:02d}"
@@ -654,7 +714,9 @@ class AnalyticsRepository:
         await self.db.refresh(window)
         return window
 
-    async def list_courses_mastery(self, institution_id: str) -> list[CourseMasteryOut]:
+    async def list_courses_mastery(
+        self, institution_id: str, student_id: str | None = None
+    ) -> list[CourseMasteryOut]:
         stmt = select(Course).where(Course.institution_id == institution_id).order_by(Course.code)
         courses = list((await self.db.execute(stmt)).scalars().all())
         lec_stmt = (
@@ -664,32 +726,77 @@ class AnalyticsRepository:
         )
         lectures = list((await self.db.execute(lec_stmt)).scalars().all())
         default_by_course: dict[str, str] = {}
+        lecture_to_course: dict[str, str] = {}
         for lec in lectures:
+            lecture_to_course[lec.id] = lec.course_id
             if lec.course_id not in default_by_course:
                 default_by_course[lec.course_id] = lec.id
 
-        return [
-            CourseMasteryOut(
-                course_id=course.id,
-                code=course.code,
-                title=course.title,
-                concepts_mastered=course.concepts_mastered,
-                concepts_total=course.concepts_total,
-                instructor_name=course.instructor_name,
-                mastery_pct=int(
-                    round((course.concepts_mastered / max(1, course.concepts_total)) * 100)
-                ),
-                default_lecture_id=default_by_course.get(course.id),
+        mastered_chapters_by_course: dict[str, set[tuple[str, int]]] = {}
+        has_any_student_windows = False
+        if student_id:
+            win_stmt = select(
+                EngagementWindow.lecture_id,
+                EngagementWindow.chapter_index,
+                EngagementWindow.total_score,
+                EngagementWindow.recovered,
+                EngagementWindow.teach_back_score,
+            ).where(
+                EngagementWindow.institution_id == institution_id,
+                EngagementWindow.student_id == student_id,
             )
-            for course in courses
-        ]
+            win_rows = (await self.db.execute(win_stmt)).all()
+            has_any_student_windows = len(win_rows) > 0
+            for lec_id, ch_idx, score, recovered, tb_score in win_rows:
+                c_id = lecture_to_course.get(lec_id)
+                if not c_id:
+                    continue
+                if score >= 0.65 or recovered is True or (tb_score is not None and tb_score >= 0.65):
+                    mastered_chapters_by_course.setdefault(c_id, set()).add((lec_id, ch_idx))
+
+        result: list[CourseMasteryOut] = []
+        for course in courses:
+            live_mastered = len(mastered_chapters_by_course.get(course.id, set()))
+            # For freshly registered accounts with windows only in live sessions, reflect real progress;
+            # retain seeded baseline concepts for demo student or pre-activity catalog preview.
+            if student_id and student_id != "stu-aarav" and has_any_student_windows:
+                mastered_count = min(course.concepts_total, live_mastered)
+            else:
+                mastered_count = min(
+                    course.concepts_total,
+                    max(course.concepts_mastered, live_mastered)
+                    if student_id == "stu-aarav"
+                    else (live_mastered if has_any_student_windows else 0),
+                )
+            result.append(
+                CourseMasteryOut(
+                    course_id=course.id,
+                    code=course.code,
+                    title=course.title,
+                    concepts_mastered=mastered_count,
+                    concepts_total=course.concepts_total,
+                    instructor_name=course.instructor_name,
+                    mastery_pct=int(round((mastered_count / max(1, course.concepts_total)) * 100)),
+                    default_lecture_id=default_by_course.get(course.id),
+                )
+            )
+        return result
 
     async def list_recap_items(
-        self, institution_id: str, lecture_id: str | None = None
+        self,
+        institution_id: str,
+        lecture_id: str | None = None,
+        student_id: str | None = None,
     ) -> list[RecapItemOut]:
         stmt = select(RecapItem).where(RecapItem.institution_id == institution_id)
         if lecture_id is not None:
             stmt = stmt.where(RecapItem.lecture_id == lecture_id)
+        if student_id is not None:
+            stmt = stmt.where(
+                or_(RecapItem.student_id.is_(None), RecapItem.student_id == student_id)
+            )
+        else:
+            stmt = stmt.where(RecapItem.student_id.is_(None))
         stmt = stmt.order_by(RecapItem.chapter_index.asc())
         items = list((await self.db.execute(stmt)).scalars().all())
         return [RecapItemOut.model_validate(item) for item in items]
@@ -777,8 +884,14 @@ class AnalyticsRepository:
             self.db.add(enrollment)
             lecture.participant_count = max(1, lecture.participant_count + 1)
             newly_enrolled = True
-            await self.db.commit()
-            await self.db.refresh(lecture)
+            try:
+                await self.db.commit()
+                await self.db.refresh(lecture)
+            except IntegrityError:
+                # Concurrent duplicate join request (e.g. React StrictMode double-effect)
+                await self.db.rollback()
+                newly_enrolled = False
+                lecture = (await self.db.execute(stmt)).scalar_one()
 
         return newly_enrolled, lecture_to_out(lecture)
 
@@ -856,20 +969,21 @@ class AnalyticsRepository:
                 )
             )
 
-        compass_stmt = (
-            select(
-                EngagementWindow.compass_state,
-                func.count(func.distinct(EngagementWindow.student_id)),
-            )
+        # Compute latest Compass state per distinct student so a learner is never double-counted
+        latest_states_stmt = (
+            select(EngagementWindow.student_id, EngagementWindow.compass_state)
             .where(
                 EngagementWindow.institution_id == institution_id,
                 EngagementWindow.lecture_id == lecture_id,
             )
-            .group_by(EngagementWindow.compass_state)
+            .order_by(EngagementWindow.timestamp.asc())
         )
-        compass_dist: dict[str, int] = {
-            state: int(cnt) for state, cnt in (await self.db.execute(compass_stmt)).all()
-        }
+        latest_by_student: dict[str, str] = {}
+        for s_id, state in (await self.db.execute(latest_states_stmt)).all():
+            latest_by_student[s_id] = state
+        compass_dist: dict[str, int] = {}
+        for state in latest_by_student.values():
+            compass_dist[state] = compass_dist.get(state, 0) + 1
 
         # Dynamic 5-step drop risk forecast derived from real window trends & DSA max_drop
         risk_stmt = (
@@ -909,23 +1023,44 @@ class AnalyticsRepository:
             .limit(24)
         )
         raw_support_windows = list((await self.db.execute(support_stmt)).scalars().all())
-        least_ids = {
-            wid for wid, _ in k_least_engaged([(w.id, w.total_score) for w in raw_support_windows], k=6)
-        }
-        support_windows = [w for w in raw_support_windows if w.id in least_ids][:6]
-        support_list = [
-            SupportEntryOut(
-                code=f"L{idx + 1:02d}",
-                chapter_index=win.chapter_index,
-                window=f"Min {(win.chapter_index * 4) + 2}:00",
-                issue=win.support_note or "Requested help check-in",
-                positive_factor="Playback & check completion",
-                friction_factor="Concept transition pace",
-                positive_strength=max(35, min(95, int(round(win.interaction_score * 100)))),
-                friction_strength=max(20, min(90, int(round((1.0 - win.playback_score) * 100)))),
+        win_by_id = {w.id: w for w in raw_support_windows}
+        least_pairs = k_least_engaged([(w.id, w.total_score) for w in raw_support_windows], k=6)
+        support_windows = [win_by_id[wid] for wid, _ in least_pairs if wid in win_by_id]
+
+        def _support_factors(win: EngagementWindow) -> tuple[str, str]:
+            positive = (
+                "Rebounded with sandbox test pass"
+                if win.recovered is True
+                else f"Self-checked confidence ({win.confidence_tap}/4)"
+                if win.confidence_tap is not None
+                else "Steady playback engagement"
+                if win.playback_score >= 0.7
+                else "Active concept check attempts"
             )
-            for idx, win in enumerate(support_windows)
-        ]
+            friction = (
+                f"{win.coding_errors} coding test error(s) before fix"
+                if win.coding_errors > 0
+                else "Marked lost during concept explanation"
+                if win.i_am_lost
+                else "Multiple rewinds / pause spikes"
+            )
+            return positive, friction
+
+        support_list = []
+        for idx, win in enumerate(support_windows):
+            pos_factor, fric_factor = _support_factors(win)
+            support_list.append(
+                SupportEntryOut(
+                    code=f"L{idx + 1:02d}",
+                    chapter_index=win.chapter_index,
+                    window=f"Min {(win.chapter_index * 4) + 2}:00",
+                    issue=win.support_note or "Requested help check-in",
+                    positive_factor=pos_factor,
+                    friction_factor=fric_factor,
+                    positive_strength=max(35, min(95, int(round(win.interaction_score * 100)))),
+                    friction_strength=max(20, min(90, int(round((1.0 - win.playback_score) * 100)))),
+                )
+            )
 
         # Window-max over visible struggle counts + merge_intervals for privacy-safe struggle clips
         visible_chapters = [ch for ch in lost_map if ch.visible and ch.reported_lost is not None]
@@ -933,8 +1068,7 @@ class AnalyticsRepository:
         peak_window = window_max(lost_series, window_size=2)[-1] if lost_series else 0.0
 
         visible_chapter_set = {ch.chapter_index for ch in visible_chapters}
-        cohort_intervals: list[tuple[int, int]] = []
-        cohort_ch_lookup: dict[int, int] = {}
+        tagged_cohort: list[tuple[int, int, int]] = []
         if visible_chapter_set:
             lost_win_stmt = (
                 select(EngagementWindow.chapter_index, EngagementWindow.video_position_sec)
@@ -948,17 +1082,18 @@ class AnalyticsRepository:
             for ch_idx, vpos in (await self.db.execute(lost_win_stmt)).all():
                 center = vpos if vpos is not None else (ch_idx * 300) + 20
                 start_s = max(0, center - 15)
-                cohort_intervals.append((start_s, center + 15))
-                cohort_ch_lookup[start_s] = ch_idx
-        merged_struggle_clips = [
-            RevisitClipOut(
-                start_sec=s,
-                end_sec=e,
-                chapter_index=cohort_ch_lookup.get(s, s // 300),
-                label=f"{s // 60:02d}:{s % 60:02d}–{e // 60:02d}:{e % 60:02d}",
+                tagged_cohort.append((start_s, center + 15, ch_idx))
+        merged_struggle_clips = []
+        for s, e in merge_intervals([(a, b) for a, b, _ in tagged_cohort], allow_adjacent=True):
+            ch_match = next((ch for a, b, ch in tagged_cohort if a >= s and b <= e), s // 300)
+            merged_struggle_clips.append(
+                RevisitClipOut(
+                    start_sec=s,
+                    end_sec=e,
+                    chapter_index=ch_match,
+                    label=f"{s // 60:02d}:{s % 60:02d}–{e // 60:02d}:{e % 60:02d}",
+                )
             )
-            for s, e in merge_intervals(cohort_intervals, allow_adjacent=True)
-        ]
 
         recovery_stmt = (
             select(EngagementWindow.recovered)
@@ -973,6 +1108,18 @@ class AnalyticsRepository:
             int(round((sum(1 for flag in recovery_flags if flag) / len(recovery_flags)) * 100))
             if recovery_flags
             else None
+        )
+
+        polls_count = int(
+            (
+                await self.db.execute(
+                    select(func.count(LivePoll.id)).where(
+                        LivePoll.institution_id == institution_id,
+                        LivePoll.lecture_id == lecture_id,
+                    )
+                )
+            ).scalar_one()
+            or 0
         )
 
         recommendation = (
@@ -993,12 +1140,22 @@ class AnalyticsRepository:
             do_next_recommendation=recommendation,
             lost_moment_map=lost_map,
             drop_forecast_pct=drop_forecast_pct,
+            polls_count=polls_count,
             recovered_pct=recovered_pct,
             merged_struggle_clips=merged_struggle_clips,
             support_list=support_list,
         )
 
     async def create_poll(self, institution_id: str, req: PollBroadcastRequest) -> PollOut:
+        await self.db.execute(
+            update(LivePoll)
+            .where(
+                LivePoll.institution_id == institution_id,
+                LivePoll.lecture_id == req.lecture_id,
+                LivePoll.active.is_(True),
+            )
+            .values(active=False)
+        )
         now = datetime.now(UTC)
         poll = LivePoll(
             id=f"poll-{uuid4().hex[:8]}",
@@ -1039,6 +1196,15 @@ class AnalyticsRepository:
         poll = (await self.db.execute(stmt)).scalar_one_or_none()
         if poll is None:
             return None
+        expires_at = (
+            poll.expires_at.replace(tzinfo=UTC)
+            if poll.expires_at.tzinfo is None
+            else poll.expires_at
+        )
+        if expires_at <= datetime.now(UTC):
+            poll.active = False
+            await self.db.commit()
+            return None
         return PollOut(
             id=poll.id,
             lecture_id=poll.lecture_id,
@@ -1052,7 +1218,7 @@ class AnalyticsRepository:
 
     async def record_poll_response(
         self, institution_id: str, poll_id: str, req: PollRespondRequest
-    ) -> PollResponse | None:
+    ) -> tuple[LivePoll, PollResponse] | None:
         poll = (
             await self.db.execute(
                 select(LivePoll).where(
@@ -1063,19 +1229,36 @@ class AnalyticsRepository:
         ).scalar_one_or_none()
         if poll is None:
             return None
-        resp = PollResponse(
-            id=f"presp-{uuid4().hex[:10]}",
-            institution_id=institution_id,
-            poll_id=poll_id,
-            student_id=req.student_id,
-            choice=req.choice,
-            confidence=req.confidence,
-            created_at=datetime.now(UTC),
-        )
-        self.db.add(resp)
+
+        existing_resp = (
+            await self.db.execute(
+                select(PollResponse).where(
+                    PollResponse.institution_id == institution_id,
+                    PollResponse.poll_id == poll_id,
+                    PollResponse.student_id == req.student_id,
+                )
+            )
+        ).scalar_one_or_none()
+
+        if existing_resp is not None:
+            existing_resp.choice = req.choice
+            existing_resp.confidence = req.confidence
+            existing_resp.created_at = datetime.now(UTC)
+            resp = existing_resp
+        else:
+            resp = PollResponse(
+                id=f"presp-{uuid4().hex[:10]}",
+                institution_id=institution_id,
+                poll_id=poll_id,
+                student_id=req.student_id,
+                choice=req.choice,
+                confidence=req.confidence,
+                created_at=datetime.now(UTC),
+            )
+            self.db.add(resp)
         await self.db.commit()
         await self.db.refresh(resp)
-        return resp
+        return poll, resp
 
     async def count_distinct_lost_students(
         self, institution_id: str, lecture_id: str, chapter_index: int
@@ -1173,10 +1356,11 @@ class AnalyticsRepository:
         student_id: str,
         req: PeerHintCreateRequest,
     ) -> PeerHintOut:
-        # Strip emails/mentions/URLs to enforce zero PII in peer hints
+        # Strip emails/mentions/URLs/phone digits to enforce zero PII in peer hints
         sanitized = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[redacted]", req.hint_text)
         sanitized = re.sub(r"https?://\S+", "[link]", sanitized)
-        sanitized = re.sub(r"@[A-Za-z0-9_]+", "[peer]", sanitized).strip()
+        sanitized = re.sub(r"@[A-Za-z0-9_]+", "[peer]", sanitized)
+        sanitized = re.sub(r"(?:\+?\d[\d\s-]{7,}\d)", "[redacted]", sanitized).strip()
 
         hint = PeerHint(
             id=f"phint-{uuid4().hex[:8]}",

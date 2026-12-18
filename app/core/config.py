@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     min_privacy_group_size: int = Field(default=5, ge=5)
     institution_id: str = "inst-demo-01"
     engagement_scorer: str = "deterministic"
+    admin_signup_code: str | None = None
     max_request_bytes: int = 1_048_576
     rate_limit_per_minute: int = 120
 

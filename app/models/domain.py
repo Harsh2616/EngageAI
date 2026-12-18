@@ -221,6 +221,7 @@ class RecapItem(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     institution_id: Mapped[str] = mapped_column(String(64), index=True)
+    student_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
     lecture_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("lecture_sessions.id", ondelete="CASCADE")
     )

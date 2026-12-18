@@ -1,3 +1,4 @@
+import hmac
 from typing import cast
 from uuid import uuid4
 
@@ -10,12 +11,14 @@ from app.core.security import (
     RoleType,
     TokenPayload,
     create_access_token,
+    get_current_user,
     hash_password,
     require_role,
     verify_password,
 )
 from app.repositories.analytics_repo import AnalyticsRepository
 from app.schemas.api import (
+    AdminFairnessResponse,
     ConsentUpdateRequest,
     LMSConfigOut,
     LMSConnectRequest,
@@ -37,12 +40,29 @@ async def register_account(
     settings = get_settings()
     repo = AnalyticsRepository(db)
 
+    if payload.role != "Student":
+        if not settings.admin_signup_code or not hmac.compare_digest(
+            payload.invite_code or "", settings.admin_signup_code
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Public self-registration creates Student accounts only. Use institutional invite code or demo personas for staff roles.",
+            )
+
     existing = await repo.get_user_by_email(settings.institution_id, payload.email)
     if existing is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="An account with this email already exists.",
         )
+
+    if payload.student_id is not None:
+        existing_sid = await repo.get_user_by_student_id(settings.institution_id, payload.student_id)
+        if existing_sid is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="That student_id is already assigned to another account.",
+            )
 
     student_id = payload.student_id or (
         f"stu-{uuid4().hex[:8]}" if payload.role == "Student" else f"usr-{uuid4().hex[:8]}"
@@ -174,6 +194,17 @@ async def login_account(
     )
 
 
+@router.post("/auth/logout")
+async def logout_account(
+    user: TokenPayload = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, bool]:
+    """Revoke the active user's session immediately."""
+    repo = AnalyticsRepository(db)
+    await repo.end_user_session(user.institution_id, user.session_id)
+    return {"logged_out": True}
+
+
 @router.get("/admin/sessions", response_model=list[UserSessionOut])
 async def list_sessions(
     user: TokenPayload = Depends(require_role("Admin")),
@@ -199,6 +230,17 @@ async def terminate_session(
     return UserSessionOut.model_validate(ended)
 
 
+@router.get("/admin/lms", response_model=LMSConfigOut | None)
+async def get_lms_config(
+    user: TokenPayload = Depends(require_role("Admin")),
+    db: AsyncSession = Depends(get_db),
+) -> LMSConfigOut | None:
+    """Return persisted LTI 1.3 LMS configuration for the institution (Admin only)."""
+    repo = AnalyticsRepository(db)
+    config = await repo.get_lms_config(user.institution_id)
+    return LMSConfigOut.model_validate(config) if config is not None else None
+
+
 @router.post("/admin/lms/connect", response_model=LMSConfigOut)
 async def connect_lms(
     payload: LMSConnectRequest,
@@ -214,3 +256,13 @@ async def connect_lms(
         connected=payload.connected,
     )
     return LMSConfigOut.model_validate(config)
+
+
+@router.get("/admin/fairness", response_model=AdminFairnessResponse)
+async def get_admin_fairness(
+    user: TokenPayload = Depends(require_role("Admin")),
+    db: AsyncSession = Depends(get_db),
+) -> AdminFairnessResponse:
+    """Return live aggregate camera-off vs. camera-on fairness metrics (Admin only)."""
+    repo = AnalyticsRepository(db)
+    return await repo.get_admin_fairness(user.institution_id)
