@@ -1,7 +1,18 @@
 import { useEffect, useState } from 'react'
-import { ChevronDown, ShieldCheck, UserX } from 'lucide-react'
-import { clay, dark, Dialog, PageHeading, panel, soft } from './studio-ui'
+import { ArrowRight, ChevronDown, ShieldCheck, Users, UserX } from 'lucide-react'
+import { clay, dark, Dialog, mono, PageHeading, panel, roles, soft, type Role } from './studio-ui'
 import { connectAdminLms, fetchAdminSessions, fetchHealth, signOutAdminSession } from './services/api'
+
+const permissions: Record<Role, { access: string; boundary: string }> = {
+  Student: { access: 'Your own recap and private answers.', boundary: 'No access to anyone else’s session.' },
+  Teacher: { access: 'Class totals (5+ distinct students) and examples shared by choice.', boundary: 'No private practice answers, receipts, or camera feed.' },
+  Admin: { access: 'Institutional session audit, LMS LTI 1.3 links, and fairness parity metrics.', boundary: 'No private session details or individual student scores.' },
+}
+
+const fairness = [
+  { title: 'Camera off', value: 94, total: '47 / 50' },
+  { title: 'Camera on', value: 96, total: '48 / 50' },
+]
 
 const healthChecks = [
   { title: 'Server', status: 'Operational · 99.98% uptime' },
@@ -27,6 +38,7 @@ export default function AdminStudio({ ended, onEndSession }: {
   onEndSession: (name: string) => void
 }) {
   const [confirmRow, setConfirmRow] = useState<SessionRow | null>(null)
+  const [inspectRole, setInspectRole] = useState<Role>('Admin')
   const [healthRows, setHealthRows] = useState<{ title: string; status: string }[]>(() => [...healthChecks])
   const [rows, setRows] = useState<SessionRow[]>(() =>
     sessionRows.map(r => ({ name: r.name, role: r.role, started: r.started }))
@@ -213,6 +225,52 @@ export default function AdminStudio({ ended, onEndSession }: {
           </p>
         )}
       </section>
+
+      <div className="grid gap-5 md:grid-cols-2">
+        <section className={`${panel} p-5 sm:p-6`}>
+          <p className={`${mono} flex items-center gap-2 text-sage`}><Users size={16} /> Admin / Access</p>
+          <h2 className="mt-2 text-2xl font-semibold tracking-[-0.04em]">Roles &amp; boundaries</h2>
+          <div role="group" aria-label="Role access boundaries" className="mt-4 flex flex-wrap gap-1.5">
+            {roles.map(r => (
+              <button
+                type="button"
+                key={r}
+                aria-pressed={r === inspectRole}
+                className={`${soft} ${r === inspectRole ? 'border-sage bg-[#eaf2ed] text-sage' : ''}`}
+                onClick={() => setInspectRole(r)}
+              >
+                {r}
+              </button>
+            ))}
+          </div>
+          <div aria-live="polite" className="mt-4 rounded-xl bg-[#f2f5f1] p-3.5 text-sm">
+            <p className="font-semibold text-ink">{permissions[inspectRole].access}</p>
+            <p className="mt-1 text-muted">{permissions[inspectRole].boundary}</p>
+          </div>
+          <p className="mt-3 text-sm text-muted">Role permissions are enforced on both URL routes and FastAPI JWT guards.</p>
+        </section>
+
+        <section className={`${panel} p-5 sm:p-6`}>
+          <p className={`${mono} flex items-center gap-2 text-sage`}><ShieldCheck size={16} /> Admin / Fairness</p>
+          <h2 className="mt-2 text-2xl font-semibold tracking-[-0.04em]">Same chance to get help.</h2>
+          <p className="mt-2 text-sm text-muted">Help offered by camera choice · parity check</p>
+          {fairness.map(row => (
+            <div key={row.title} className="mt-3">
+              <div className="mb-1 flex flex-wrap justify-between gap-1 text-sm">
+                <span>{row.title}</span>
+                <span className="font-mono text-sage">{row.value}% · {row.total}</span>
+              </div>
+              <div className="h-2 overflow-hidden rounded-full bg-[#e5ebe6]">
+                <div className="h-full rounded-full bg-sage" style={{ width: `${row.value}%` }} />
+              </div>
+            </div>
+          ))}
+          <p className="mt-4 flex items-start gap-2 text-sm text-muted">
+            <ArrowRight size={16} className="mt-0.5 shrink-0 text-sage" />
+            Camera choice never gates captions, checks, or help.
+          </p>
+        </section>
+      </div>
 
       {confirmRow && (
         <Dialog title="Sign out session?" close={() => setConfirmRow(null)}>

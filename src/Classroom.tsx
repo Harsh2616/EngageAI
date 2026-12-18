@@ -10,8 +10,8 @@ import {
   mono, PageHeading, panel, soft, spring, Toggle, type Preferences,
 } from './studio-ui'
 import {
-  fetchActivePoll, getActiveStudentId, ingestWindow, respondToPoll,
-  subscribeToLectureStream, type PollOut,
+  fetchActivePoll, fetchLectureDetails, getActiveStudentId, ingestWindow, respondToPoll,
+  subscribeToLectureStream, type LectureOut, type PollOut,
 } from './services/api'
 
 const classModes = ['Recorded', 'Live Class', 'Coding Lab'] as const
@@ -260,7 +260,19 @@ function ClassMapCard({ synthetic }: { synthetic: boolean }) {
   )
 }
 
-export default function Classroom({ broadcast, preferences, retainedTime, saveTime, retainedAnswers, saveAnswers, lost, openLiveLab }: {
+export default function Classroom({
+  broadcast,
+  preferences,
+  retainedTime,
+  saveTime,
+  retainedAnswers,
+  saveAnswers,
+  lost,
+  openLiveLab,
+  openSidecar,
+  lectureId = 'lec-cs204-12',
+  researchMode = false,
+}: {
   broadcast: number
   preferences: Preferences
   retainedTime: number | null
@@ -269,13 +281,16 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
   saveAnswers: (v: LessonAnswers) => void
   lost: (chapter: number) => void
   openLiveLab?: () => void
+  openSidecar?: (id: string) => void
+  lectureId?: string
+  researchMode?: boolean
 }) {
   const [mode, setMode] = useState<ClassMode>('Recorded')
   const [synthetic, setSynthetic] = useState(false)
   const [pip, setPip] = useState(true)
   const [covered, setCovered] = useState(false)
   const [livePollAnswer, setLivePollAnswer] = useState('')
-  const [liveLostSent, setLiveLostSent] = useState(false)
+  const [liveLostChapters, setLiveLostChapters] = useState<Record<number, number>>({})
   const [sidecarOpen, setSidecarOpen] = useState(false)
   const [platform, setPlatform] = useState<typeof callPlatforms[number]>('Google Meet')
   const [labNotice, setLabNotice] = useState('')
@@ -283,6 +298,7 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
   const [codeRuns, setCodeRuns] = useState(3)
   const [codePassed, setCodePassed] = useState(false)
   const [codeFeedback, setCodeFeedback] = useState('')
+  const [lectureMeta, setLectureMeta] = useState<LectureOut | null>(null)
   const [activePoll, setActivePoll] = useState<PollOut | null>(null)
   const [livePollPush, setLivePollPush] = useState(0)
 
@@ -307,13 +323,23 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
   const liveOptions = activePoll?.options?.length ? activePoll.options : [...livePollOptions]
 
   useEffect(() => {
+    if (!researchMode) {
+      setSynthetic(false)
+      setCovered(false)
+    }
+  }, [researchMode])
+
+  useEffect(() => {
     let ignore = false
-    void fetchActivePoll('lec-cs204-12').then(poll => {
+    void fetchLectureDetails(lectureId).then(meta => {
+      if (!ignore && meta) setLectureMeta(meta)
+    }).catch(() => null)
+    void fetchActivePoll(lectureId).then(poll => {
       if (ignore || !poll) return
       setActivePoll(poll)
       setLivePollPush(c => c + 1)
     }).catch(() => null)
-    const unsubscribe = subscribeToLectureStream('lec-cs204-12', {
+    const unsubscribe = subscribeToLectureStream(lectureId, {
       onPoll: poll => {
         setActivePoll(poll)
         setLivePollAnswer('')
@@ -324,7 +350,7 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
       ignore = true
       unsubscribe()
     }
-  }, [])
+  }, [lectureId])
 
   useEffect(() => {
     if (mode === 'Coding Lab') return
@@ -335,7 +361,7 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
       const camActive = mode === 'Recorded' ? camera && !synthetic : pip && !covered && !synthetic
       void ingestWindow({
         student_id: getActiveStudentId(),
-        lecture_id: 'lec-cs204-12',
+        lecture_id: lectureId,
         chapter_index: chapter,
         mode,
         visual_score: camActive ? 0.82 : null,
@@ -347,7 +373,7 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
     }, 10000)
 
     return () => window.clearInterval(id)
-  }, [mode, playing, synthetic, camera, pip, covered, chapter, answers.checked, livePollAnswer])
+  }, [lectureId, mode, playing, synthetic, camera, pip, covered, chapter, answers.checked, livePollAnswer])
 
   useEffect(() => {
     if (!playing || mode !== 'Recorded') return
@@ -384,14 +410,15 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
   function handleTapLost(targetChapter: number) {
     lost(targetChapter)
     setPlaying(false)
-    setLiveLostSent(true)
+    setLiveLostChapters(prev => ({ ...prev, [targetChapter]: (prev[targetChapter] ?? 0) + 1 }))
     setReason('Let’s find the way back.')
     setHelp(null)
     setExpanded(true)
     void ingestWindow({
       student_id: getActiveStudentId(),
-      lecture_id: 'lec-cs204-12',
+      lecture_id: lectureId,
       chapter_index: targetChapter,
+      concept_id: chapters[targetChapter]?.short,
       mode,
       visual_score: null,
       playback_score: 0.40,
@@ -430,7 +457,7 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
     <PageHeading
       index="03 / Unified Classroom"
       title="The classroom."
-      subtitle="Probability & uncertainty · Illustrated sample lesson"
+      subtitle={`${lectureMeta?.title ?? 'Probability & uncertainty'} · ${lectureMeta?.join_code ? `Join code ${lectureMeta.join_code}` : 'Illustrated sample lesson'}`}
       action={
         <div className="flex flex-wrap items-center gap-2">
           <div role="tablist" aria-label="Classroom mode" className="flex flex-wrap gap-1 rounded-full border border-line bg-white p-1">
@@ -447,15 +474,17 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
               </button>
             ))}
           </div>
-          <button
-            type="button"
-            aria-pressed={synthetic}
-            onClick={() => { setSynthetic(v => !v); setLabNotice('') }}
-            className={`${button} border ${synthetic ? 'border-sage bg-[#eaf2ed] text-sage' : 'border-line bg-white text-ink hover:bg-[#eef2ee]'}`}
-          >
-            <MonitorPlay size={16} />
-            {synthetic ? 'Exit Synthetic Demo' : 'Switch to Synthetic Demo'}
-          </button>
+          {researchMode && (
+            <button
+              type="button"
+              aria-pressed={synthetic}
+              onClick={() => { setSynthetic(v => !v); setLabNotice('') }}
+              className={`${button} border ${synthetic ? 'border-sage bg-[#eaf2ed] text-sage' : 'border-line bg-white text-ink hover:bg-[#eef2ee]'}`}
+            >
+              <MonitorPlay size={16} />
+              {synthetic ? 'Exit Synthetic Demo' : 'Switch to Synthetic Demo'}
+            </button>
+          )}
           <span className="inline-flex min-h-11 items-center gap-2 rounded-full border border-[#d8e6da] bg-[#edf4ee] px-3 py-2 text-sm font-medium text-sage">
             <ShieldCheck size={16}/> Private study
           </span>
@@ -550,20 +579,22 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setSidecarOpen(true)}
+                onClick={() => openSidecar ? openSidecar(lectureId) : setSidecarOpen(true)}
                 className={`${button} min-h-10 rounded-full border border-[#49554f] bg-[#252b2b] px-3.5 text-xs text-white hover:bg-[#333c3a]`}
               >
                 Meet / Zoom / Teams Sidecar
               </button>
-              <button
-                type="button"
-                aria-pressed={covered}
-                disabled={!pip}
-                onClick={() => setCovered(v => !v)}
-                className={`${button} min-h-10 rounded-full border border-[#49554f] bg-[#252b2b] px-3.5 text-xs text-[#d0dfd5] hover:bg-[#333c3a] disabled:opacity-50`}
-              >
-                {covered ? 'Restore Clear Signal' : 'Test Face Covered'}
-              </button>
+              {researchMode && (
+                <button
+                  type="button"
+                  aria-pressed={covered}
+                  disabled={!pip}
+                  onClick={() => setCovered(v => !v)}
+                  className={`${button} min-h-10 rounded-full border border-[#49554f] bg-[#252b2b] px-3.5 text-xs text-[#d0dfd5] hover:bg-[#333c3a] disabled:opacity-50`}
+                >
+                  {covered ? 'Restore Clear Signal' : 'Test Face Covered'}
+                </button>
+              )}
             </div>
           </div>
 
@@ -644,11 +675,12 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
 
             <button
               type="button"
-              disabled={liveLostSent}
-              onClick={() => handleTapLost(2)}
-              className={`${button} w-full bg-[#fcece7] text-clay hover:bg-[#f7ddd4] disabled:opacity-75`}
+              onClick={() => handleTapLost(chapter)}
+              className={`${button} w-full bg-[#fcece7] text-clay hover:bg-[#f7ddd4]`}
             >
-              {liveLostSent ? <><Check size={16} /> Help tap received</> : <><HelpCircle size={16} /> I’m Lost (Anonymous Tap)</>}
+              {(liveLostChapters[chapter] ?? 0) > 0
+                ? <><Check size={16} /> Help tap sent ({liveLostChapters[chapter]}) — tap again if still stuck</>
+                : <><HelpCircle size={16} /> I’m Lost (Anonymous Tap)</>}
             </button>
 
             <div className="flex items-center justify-between border-t border-line pt-3 text-sm text-ink">
@@ -657,10 +689,16 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
             </div>
 
             <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={() => setSidecarOpen(true)} className={`${soft} flex-1 text-xs`}>
-                Preview Call Sidecar
-              </button>
-              {synthetic && (
+              {openSidecar ? (
+                <button type="button" onClick={() => openSidecar(lectureId)} className={`${soft} flex-1 text-xs`}>
+                  Open Live Sidecar <ArrowUpRight size={14} />
+                </button>
+              ) : (
+                <button type="button" onClick={() => setSidecarOpen(true)} className={`${soft} flex-1 text-xs`}>
+                  Preview Call Sidecar
+                </button>
+              )}
+              {synthetic && researchMode && (
                 <button type="button" onClick={openLabView} className={`${soft} flex-1 text-xs text-sage`}>
                   Live Lab <ArrowUpRight size={14} />
                 </button>
@@ -724,7 +762,7 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
                 : 'Try again: how many green marbles are in the sample bag?')
               void ingestWindow({
                 student_id: getActiveStudentId(),
-                lecture_id: 'lec-cs204-12',
+                lecture_id: lectureId,
                 chapter_index: 2,
                 mode: 'Coding Lab',
                 visual_score: null,
@@ -824,11 +862,12 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
 
           <button
             type="button"
-            disabled={liveLostSent}
-            onClick={() => handleTapLost(2)}
-            className={`${button} w-full bg-[#fcece7] text-clay hover:bg-[#f7ddd4] disabled:opacity-75`}
+            onClick={() => handleTapLost(chapter)}
+            className={`${button} w-full bg-[#fcece7] text-clay hover:bg-[#f7ddd4]`}
           >
-            {liveLostSent ? <><Check size={16} /> Help tap received</> : <><HelpCircle size={16} /> I’m Lost (Anonymous Tap)</>}
+            {(liveLostChapters[chapter] ?? 0) > 0
+              ? <><Check size={16} /> Help tap sent ({liveLostChapters[chapter]}) — tap again if still stuck</>
+              : <><HelpCircle size={16} /> I’m Lost (Anonymous Tap)</>}
           </button>
 
           <div className="flex justify-end border-t border-line pt-3">

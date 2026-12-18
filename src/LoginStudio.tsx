@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ArrowLeft, ArrowRight, GraduationCap, Presentation, ShieldCheck } from 'lucide-react'
+import { useAuth } from './context/AuthContext'
 import { dark, mono, panel, type Role } from './studio-ui'
 import { ApiHttpError, getAccessToken, getActiveStudentId, loginWithConsent, registerAccount, saveConsent } from './services/api'
 
@@ -53,6 +54,7 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
   onEnter: (role: Role) => void
   onHome: () => void
 }) {
+  const { applyAuthResponse, setOfflineFallbackUser } = useAuth()
   const [mode, setMode] = useState<'signin' | 'signup'>('signin')
   const [userName, setUserName] = useState('')
   const [signupRole, setSignupRole] = useState<Role>('Student')
@@ -76,7 +78,13 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
         anonymous_class_map: prefs[1],
         optional_camera_cues: prefs[2],
       })
-      onEnter(res ? res.role : role)
+      if (res) {
+        applyAuthResponse(res, true)
+        onEnter(res.role)
+      } else {
+        setOfflineFallbackUser(role)
+        onEnter(role)
+      }
     } catch (err) {
       if (err instanceof ApiHttpError) {
         setAuthError(err.detail)
@@ -194,7 +202,13 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
                     anonymous_class_map: prefs[1],
                     optional_camera_cues: prefs[2],
                   })
-              onEnter(res ? res.role : signupRole)
+              if (res) {
+                applyAuthResponse(res, false)
+                onEnter(res.role)
+              } else {
+                setOfflineFallbackUser(mode === 'signup' ? signupRole : 'Student')
+                onEnter(mode === 'signup' ? signupRole : 'Student')
+              }
             } catch (err) {
               if (err instanceof ApiHttpError) {
                 setAuthError(err.detail)

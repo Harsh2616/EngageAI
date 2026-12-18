@@ -18,6 +18,15 @@ export const SSE_BASE_URL: string =
 
 const TOKEN_KEY = 'engageai_jwt_token'
 const STUDENT_ID_KEY = 'engageai_student_id'
+const AUTH_USER_KEY = 'engageai_auth_user'
+
+export interface StoredAuthUser {
+  role: RoleType
+  userName: string
+  studentId: string
+  email: string
+  isDemo: boolean
+}
 
 export class ApiHttpError extends Error {
   readonly status: number
@@ -58,8 +67,26 @@ export function setActiveStudentId(studentId: string): void {
   window.localStorage.setItem(STUDENT_ID_KEY, studentId)
 }
 
+export function getStoredAuthUser(): StoredAuthUser | null {
+  if (typeof window === 'undefined') return null
+  const raw = window.localStorage.getItem(AUTH_USER_KEY)
+  if (!raw) return null
+  try {
+    return JSON.parse(raw) as StoredAuthUser
+  } catch {
+    return null
+  }
+}
+
+export function setStoredAuthUser(user: StoredAuthUser | null): void {
+  if (typeof window === 'undefined') return
+  if (user) window.localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user))
+  else window.localStorage.removeItem(AUTH_USER_KEY)
+}
+
 export function clearAuthSession(): void {
   setAccessToken(null)
+  setStoredAuthUser(null)
   if (typeof window !== 'undefined') {
     window.localStorage.removeItem(STUDENT_ID_KEY)
   }
@@ -268,6 +295,7 @@ export interface CourseMasteryOut {
   concepts_total: number
   instructor_name: string
   mastery_pct: number
+  default_lecture_id?: string | null
 }
 
 export interface RecapItemOut {
@@ -396,6 +424,13 @@ export async function registerAccount(payload: RegisterRequest): Promise<LoginRe
   if (res) {
     setAccessToken(res.access_token)
     setActiveStudentId(res.student_id)
+    setStoredAuthUser({
+      role: res.role,
+      userName: res.user_name,
+      studentId: res.student_id,
+      email: res.email,
+      isDemo: false,
+    })
   }
   return res
 }
@@ -409,6 +444,13 @@ export async function loginWithConsent(payload: LoginConsentRequest): Promise<Lo
   if (res) {
     setAccessToken(res.access_token)
     setActiveStudentId(res.student_id)
+    setStoredAuthUser({
+      role: res.role,
+      userName: res.user_name,
+      studentId: res.student_id,
+      email: res.email,
+      isDemo: Boolean(payload.is_demo),
+    })
   }
   return res
 }
@@ -509,6 +551,29 @@ export async function correctEngagement(
 
 export async function fetchLectures(): Promise<LectureOut[] | null> {
   return safeRequest<LectureOut[] | null>('/api/lectures', { method: 'GET' }, null)
+}
+
+export async function fetchLectureDetails(lectureId: string): Promise<LectureOut | null> {
+  return safeRequest<LectureOut | null>(
+    `/api/lectures/${encodeURIComponent(lectureId)}`,
+    { method: 'GET' },
+    null,
+  )
+}
+
+export async function createLecture(payload: {
+  course_id: string
+  title: string
+  mode: ClassroomMode
+  instructor_name?: string
+  participant_count?: number
+  chapters?: string[]
+}): Promise<LectureOut | null> {
+  return safeRequest<LectureOut | null>(
+    '/api/lectures',
+    { method: 'POST', body: JSON.stringify(payload) },
+    null,
+  )
 }
 
 export async function joinLecture(joinCode: string): Promise<JoinLectureResponse | null> {

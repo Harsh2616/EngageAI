@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowRight, ArrowUpRight, Check, Copy, Download, Flag, FolderOpen, Radio, ShieldCheck, Users } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, Check, Download, Flag, FolderOpen, Plus, QrCode, Radio, ShieldCheck, Users } from 'lucide-react'
 import { motion } from 'motion/react'
+import { JoinQrCard } from './components/JoinQrCard'
 import { button, chapters, clock, dark, Dialog, mono, PageHeading, panel, soft, spring, Toggle } from './studio-ui'
 import {
   broadcastPoll,
+  createLecture,
   downloadLectureReport,
   fetchClassDashboard,
   fetchLectures,
   subscribeToLectureStream,
   type ClassDashboardResponse,
+  type ClassroomMode,
   type LectureOut,
 } from './services/api'
 
@@ -244,24 +247,74 @@ function ReportPreview({ format, session, onClose, onConfirm }: {
   </div>
 }
 
-function SessionsDrawer({ broadcast, activeSession, history, supportCount, onPreview, onOpenAdmin }: {
-  broadcast: number, activeSession: SessionSummary, history: SessionSummary[], supportCount: number,
-  onPreview: (format: 'PDF' | 'CSV', session: SessionSummary) => void, onOpenAdmin: () => void
+const courseChoices = [
+  { id: 'course-cs204', label: 'CS-204 Linear Algebra' },
+  { id: 'course-cs301', label: 'CS-301 Algorithms' },
+  { id: 'course-ma108', label: 'MA-108 Probability' },
+] as const
+
+function SessionsDrawer({
+  broadcast,
+  activeSession,
+  activeLecture,
+  history,
+  supportCount,
+  onPreview,
+  onCreateSession,
+  onSelectLecture,
+  onOpenAdmin,
+}: {
+  broadcast: number
+  activeSession: SessionSummary
+  activeLecture: LectureOut | null
+  history: SessionSummary[]
+  supportCount: number
+  onPreview: (format: 'PDF' | 'CSV', session: SessionSummary) => void
+  onCreateSession: (payload: { course_id: string; title: string; mode: ClassroomMode }) => Promise<LectureOut | null>
+  onSelectLecture: (lectureId: string) => void
+  onOpenAdmin?: () => void
 }) {
-  const [mode, setMode] = useState<typeof sessionModes[number]>('Live Class')
-  const [copied, setCopied] = useState(false)
-  const joinLink = `engage.ai/join/prob-101-${mode.toLowerCase().replace(/\s+/g, '-')}`
-  async function copyLink() {
-    try { await navigator.clipboard.writeText(joinLink) } catch { /* demo fallback */ }
-    setCopied(true)
+  const [courseId, setCourseId] = useState<string>(courseChoices[0].id)
+  const [title, setTitle] = useState('')
+  const [mode, setMode] = useState<ClassroomMode>('Live Class')
+  const [creating, setCreating] = useState(false)
+  const [createdLecture, setCreatedLecture] = useState<LectureOut | null>(null)
+  const [createError, setCreateError] = useState('')
+
+  const displayLecture = createdLecture ?? activeLecture
+  const displayJoinCode = displayLecture?.join_code ?? 'CS204A'
+
+  async function handleStartSession(event: React.FormEvent) {
+    event.preventDefault()
+    if (!title.trim()) return
+    setCreating(true)
+    setCreateError('')
+    try {
+      const created = await onCreateSession({
+        course_id: courseId,
+        title: title.trim(),
+        mode,
+      })
+      if (created) {
+        setCreatedLecture(created)
+        setTitle('')
+      } else {
+        setCreateError('Offline mode: created preview code is unavailable without backend.')
+      }
+    } catch {
+      setCreateError('Sign in as Teacher or Admin to create a persistent class session.')
+    } finally {
+      setCreating(false)
+    }
   }
+
   return <div className="space-y-5">
     <section className="space-y-3 rounded-xl border border-line bg-[#f7f8f6] p-4">
       <div className="flex items-start justify-between gap-2">
         <div>
           <p className={`${mono} text-sage`}>Current Session</p>
           <h3 className="mt-1 text-base font-semibold text-ink">{activeSession.title}</h3>
-          <p className="text-sm text-muted">{activeSession.participants} sample learners · {compass[0].count} on track · {supportCount} consented support entries</p>
+          <p className="text-sm text-muted">{activeSession.participants} learners · {supportCount} consented support entries</p>
         </div>
       </div>
       <p className="text-xs text-muted">{broadcast > 0 ? `20s check broadcast (${broadcast}× in this tab).` : 'No 20s check broadcast yet in this tab.'}</p>
@@ -270,27 +323,49 @@ function SessionsDrawer({ broadcast, activeSession, history, supportCount, onPre
       </div>
     </section>
 
-    <section className="space-y-3 rounded-xl border border-line p-4">
+    <JoinQrCard joinCode={displayJoinCode} lectureTitle={displayLecture?.title ?? activeSession.title} compact />
+
+    <form onSubmit={handleStartSession} className="space-y-3 rounded-xl border border-line p-4">
       <p className={`${mono} text-muted`}>Start New Session</p>
       <div className="grid grid-cols-3 gap-1.5">
-        {sessionModes.map(item => <button key={item} type="button" aria-pressed={mode === item} onClick={() => { setMode(item); setCopied(false) }} className={`${button} px-2 text-xs ${mode === item ? 'bg-ink text-white' : 'border border-line bg-[#f8f9f7] text-muted hover:bg-[#eef1ed]'}`}>{item}</button>)}
+        {sessionModes.map(item => <button key={item} type="button" aria-pressed={mode === item} onClick={() => setMode(item)} className={`${button} px-2 text-xs ${mode === item ? 'bg-ink text-white' : 'border border-line bg-[#f8f9f7] text-muted hover:bg-[#eef1ed]'}`}>{item}</button>)}
       </div>
-      <div className="flex items-center justify-between gap-2 border-t border-line pt-3">
-        <span className="truncate font-mono text-xs text-muted">{joinLink}</span>
-        <button type="button" onClick={copyLink} className={`${soft} shrink-0 px-3 text-xs`}>
-          {copied ? <><Check size={14} className="text-sage" /> Copied</> : <><Copy size={14} /> Copy link</>}
-        </button>
-      </div>
-    </section>
+      <label className="block text-xs font-medium text-muted">
+        Course
+        <select
+          value={courseId}
+          onChange={e => setCourseId(e.target.value)}
+          className="mt-1 block min-h-10 w-full rounded-xl border border-line bg-[#f9faf8] px-3 text-sm text-ink"
+        >
+          {courseChoices.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
+        </select>
+      </label>
+      <label className="block text-xs font-medium text-muted">
+        Session Topic
+        <input
+          type="text"
+          required
+          minLength={3}
+          value={title}
+          onChange={e => setTitle(e.target.value)}
+          placeholder="e.g. Bayes Rule & Conditioning"
+          className="mt-1 block min-h-10 w-full rounded-xl border border-line bg-[#f9faf8] px-3 text-sm text-ink"
+        />
+      </label>
+      {createError && <p role="alert" className="text-xs font-medium text-clay">{createError}</p>}
+      <button type="submit" disabled={creating} className={`${dark} w-full justify-center text-xs`}>
+        <Plus size={15} /> {creating ? 'Creating…' : 'Create Session & Generate QR'}
+      </button>
+    </form>
 
     <section className="space-y-2.5">
-      <p className={`${mono} text-muted`}>Past Sessions</p>
+      <p className={`${mono} text-muted`}>Class Sessions</p>
       <div className="divide-y divide-line rounded-xl border border-line">
         {history.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3.5">
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-ink">{item.title}</p>
+          <button type="button" onClick={() => onSelectLecture(item.id)} className="min-w-0 flex-1 text-left">
+            <p className="truncate text-sm font-semibold text-ink hover:text-sage">{item.title}</p>
             <p className="text-xs tabular-nums text-muted">{item.subtitle}</p>
-          </div>
+          </button>
           <div className="flex shrink-0 items-center gap-1.5">
             {(['PDF', 'CSV'] as const).map(format => <button key={format} type="button" className={`${soft} min-h-9 px-2.5 py-1 text-xs`} onClick={() => onPreview(format, item)}>{format}</button>)}
           </div>
@@ -298,12 +373,14 @@ function SessionsDrawer({ broadcast, activeSession, history, supportCount, onPre
       </div>
     </section>
 
-    <div className="border-t border-line pt-4">
-      <button type="button" className={`${soft} w-full justify-between`} onClick={onOpenAdmin}>
-        <span>Open Admin &amp; Operations</span>
-        <ArrowUpRight size={16} className="text-sage" />
-      </button>
-    </div>
+    {onOpenAdmin && (
+      <div className="border-t border-line pt-4">
+        <button type="button" className={`${soft} w-full justify-between`} onClick={onOpenAdmin}>
+          <span>Open Admin &amp; Operations</span>
+          <ArrowUpRight size={16} className="text-sage" />
+        </button>
+      </div>
+    )}
   </div>
 }
 
@@ -314,8 +391,10 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
   const [notice, setNotice] = useState('')
   const [dashboard, setDashboard] = useState<ClassDashboardResponse | null>(null)
   const [lectures, setLectures] = useState<LectureOut[]>([])
+  const [selectedLectureId, setSelectedLectureId] = useState('lec-cs204-12')
 
-  const activeLectureId = lectures.find(l => l.active)?.id ?? 'lec-cs204-12'
+  const activeLecture = lectures.find(l => l.id === selectedLectureId) ?? lectures.find(l => l.active) ?? null
+  const activeLectureId = activeLecture?.id ?? selectedLectureId
 
   const refreshDashboard = useCallback((lectureId: string) => {
     void fetchClassDashboard(lectureId).then(res => {
@@ -325,20 +404,42 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
 
   useEffect(() => {
     let ignore = false
-    void Promise.all([fetchLectures(), fetchClassDashboard('lec-cs204-12')]).then(([lectureRows, dash]) => {
-      if (ignore) return
-      if (lectureRows?.length) setLectures(lectureRows)
-      if (dash) setDashboard(dash)
+    void fetchLectures().then(lectureRows => {
+      if (!ignore && lectureRows?.length) setLectures(lectureRows)
     }).catch(() => null)
-    const unsubscribe = subscribeToLectureStream('lec-cs204-12', {
-      onWindowIngested: () => refreshDashboard('lec-cs204-12'),
-      onPollBroadcast: () => refreshDashboard('lec-cs204-12'),
+    return () => {
+      ignore = true
+    }
+  }, [])
+
+  useEffect(() => {
+    let ignore = false
+    void fetchClassDashboard(activeLectureId).then(dash => {
+      if (!ignore && dash) setDashboard(dash)
+    }).catch(() => null)
+    const unsubscribe = subscribeToLectureStream(activeLectureId, {
+      onWindowIngested: () => refreshDashboard(activeLectureId),
+      onPollBroadcast: () => refreshDashboard(activeLectureId),
     })
     return () => {
       ignore = true
       unsubscribe()
     }
-  }, [refreshDashboard])
+  }, [activeLectureId, refreshDashboard])
+
+  async function handleCreateSession(payload: { course_id: string; title: string; mode: ClassroomMode }): Promise<LectureOut | null> {
+    const created = await createLecture({
+      course_id: payload.course_id,
+      title: payload.title,
+      mode: payload.mode,
+    })
+    if (created) {
+      setLectures(prev => [created, ...prev])
+      setSelectedLectureId(created.id)
+      setNotice(`Session "${created.title}" created with Join Code ${created.join_code ?? ''}.`)
+    }
+    return created
+  }
 
   const liveSupport = dashboard?.support_list?.length
     ? dashboard.support_list.map(item => ({
@@ -412,8 +513,9 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
 
   return <>
     <PageHeading index="04 / Teacher Studio" title="Teach the next moment." subtitle="A whole-class view of where to slow down, without watching anyone." action={<div className="flex flex-wrap items-center gap-2">
+      <button type="button" className={soft} onClick={() => setDialog({ kind: 'sessions' })}><QrCode size={16} /> Code: <span className="font-mono font-bold">{activeLecture?.join_code ?? 'CS204A'}</span></button>
       <button type="button" className={soft} onClick={() => setDialog({ kind: 'sessions' })}><FolderOpen size={16} /> Sessions &amp; Reports</button>
-      <span className="inline-flex min-h-11 items-center gap-2 rounded-full border border-line bg-white px-3 py-2 text-sm text-muted"><Users size={17}/> Sample classroom</span>
+      <span className="inline-flex min-h-11 items-center gap-2 rounded-full border border-line bg-white px-3 py-2 text-sm text-muted"><Users size={17}/> {dashboard?.total_participants ?? 28} learners</span>
     </div>} />
     <section className="relative overflow-hidden rounded-[21px] border border-[#414a44] bg-ink p-4 text-white sm:p-6">
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_right,#38483f,transparent_72%)]"/>
@@ -448,7 +550,7 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
       }} />
     </Dialog>}
     {dialog?.kind === 'sessions' && <Dialog title="Sessions & Reports" side close={() => setDialog(null)}>
-      <SessionsDrawer broadcast={broadcast} activeSession={liveCurrentSession} history={liveHistory} supportCount={liveSupport.length} onPreview={(format, session) => setDialog({ kind: 'preview', format, session })} onOpenAdmin={goToAdmin} />
+      <SessionsDrawer broadcast={broadcast} activeSession={liveCurrentSession} activeLecture={activeLecture} history={liveHistory} supportCount={liveSupport.length} onPreview={(format, session) => setDialog({ kind: 'preview', format, session })} onCreateSession={handleCreateSession} onSelectLecture={id => setSelectedLectureId(id)} onOpenAdmin={openAdmin ? goToAdmin : undefined} />
     </Dialog>}
     {dialog?.kind === 'why' && <Dialog title={`Why ${dialog.entry.code} hit a snag`} side close={() => setDialog(null)}>
       <p className={`${mono} text-sage`}>{dialog.entry.window} / sample learning moment</p><p className="mt-4 text-muted">This learner chose to share where they got stuck. Their shared practice answers point to a specific step, not a lack of ability.</p>
