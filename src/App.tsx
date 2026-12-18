@@ -34,6 +34,18 @@ const signals = [
   { label: 'Coasting', effort: 36, understanding: 75, color: '#c3d8e7', ink: '#38596e', message: 'This seems familiar. Try explaining it in your own words.' },
   { label: 'Not Enough Evidence', effort: null, understanding: null, color: '#d3d9d5', ink: '#505852', message: 'There’s too little here to draw a conclusion.' },
 ] as const
+const courses = [
+  { name: 'CS-204 Linear Algebra', done: 11, total: 13, pct: 84 },
+  { name: 'CS-301 Algorithms', done: 9, total: 12, pct: 75 },
+  { name: 'MA-108 Probability', done: 10, total: 11, pct: 91 },
+] as const
+const researchMetrics = [
+  { label: 'Highly Engaged', score: '0.84', risk: '11% · Low', hint: 'Steady playback & checks', bg: '#386756', text: '#ffffff' },
+  { label: 'Moderate', score: '0.57', risk: '35% · Medium', hint: 'Pause & replay spikes', bg: '#825100', text: '#ffffff' },
+  { label: 'Disengaged', score: '0.31', risk: '62% · High', hint: 'Extended idle window', bg: '#9a4023', text: '#ffffff' },
+  { label: 'Moderate', score: '0.68', risk: '22% · Low', hint: 'Fast playback pace', bg: '#38596e', text: '#ffffff' },
+  { label: 'Not enough evidence', score: '—', risk: '—', hint: 'Awaiting 10s window', bg: '#505852', text: '#ffffff' },
+] as const
 const concepts = [
   { time: '02:10', title: 'One marble at a time', signal: 0, note: 'Start by counting the outcomes you want, then divide by the number of equally likely outcomes.' },
   { time: '08:24', title: 'Independent events', signal: 3, note: 'Two events are independent when knowing one happened doesn’t change the probability of the other.' },
@@ -111,8 +123,16 @@ function CompassPlot({ signal, animate }: { signal: number, animate: boolean }) 
   </svg>
 }
 
-function Instrument({ signal, onChange, low, home = false }: { signal: number, onChange: (n: number) => void, low: boolean, home?: boolean }) {
+function Instrument({ signal, onChange, low, home = false, research = false }: {
+  signal: number, onChange: (n: number) => void, low: boolean, home?: boolean, research?: boolean
+}) {
   const current = signals[signal]
+  const metric = researchMetrics[signal]
+  const stepper = <div className="flex shrink-0 items-center gap-0.5">
+    <button className={`grid size-11 place-items-center rounded-lg text-[#e2ece5] hover:bg-[#3b4942] ${focus}`} aria-label="Previous learning state" onClick={() => onChange((signal + 4) % 5)}><ChevronLeft size={18} /></button>
+    <span className="text-xs font-mono tabular-nums text-[#d0d9d3]">{String(signal + 1).padStart(2, '0')} / 05</span>
+    <button className={`grid size-11 place-items-center rounded-lg text-[#e2ece5] hover:bg-[#3b4942] ${focus}`} aria-label="Next learning state" onClick={() => onChange((signal + 1) % 5)}><ChevronRight size={18} /></button>
+  </div>
   return <section aria-label="Learning Compass" className="relative flex min-w-0 flex-col overflow-hidden rounded-[23px] border border-[#343b3b] bg-ink text-white shadow-[0_18px_38px_-25px_#191c1e85]">
     <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_52%,#27332f_0%,transparent_68%)]" />
     <div className="relative flex flex-wrap items-start justify-between gap-2 px-4 pt-5 sm:px-7 sm:pt-6">
@@ -123,16 +143,36 @@ function Instrument({ signal, onChange, low, home = false }: { signal: number, o
       <span className={`mt-0.5 inline-flex min-h-7 items-center gap-2 rounded-full border border-[#46564e] bg-[#25332d] px-2.5 text-[#d9ecdf] ${mono}`}><span className="size-1.5 rounded-full bg-[#a9dfbb]" /> {low ? 'Low-data' : 'Sample data'}</span>
     </div>
     <div className="relative px-1 pt-2 pb-3 sm:px-5 sm:pt-4 sm:pb-4"><CompassPlot signal={signal} animate={!low} /></div>
-    <div className="relative mx-3 mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-[14px] border border-[#414a47] bg-[#252b2b] py-2 pr-2 pl-3.5 sm:mx-5 sm:mb-5 sm:py-2.5 sm:pl-4">
-      <div aria-live="polite" className="min-w-0 flex-1 basis-44 py-0.5">
-        <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: current.color }}><span className="size-2 shrink-0 rounded-full bg-current" />{current.label}</div>
-        <p className="mt-1 text-sm leading-snug text-[#d0d9d3]">{current.message}</p>
-      </div>
-      <div className="flex shrink-0 items-center gap-0.5">
-        <button className={`grid size-11 place-items-center rounded-lg text-[#e2ece5] hover:bg-[#3b4942] ${focus}`} aria-label="Previous learning state" onClick={() => onChange((signal + 4) % 5)}><ChevronLeft size={18} /></button>
-        <span className="text-xs font-mono tabular-nums text-[#d0d9d3]">{String(signal + 1).padStart(2, '0')} / 05</span>
-        <button className={`grid size-11 place-items-center rounded-lg text-[#e2ece5] hover:bg-[#3b4942] ${focus}`} aria-label="Next learning state" onClick={() => onChange((signal + 1) % 5)}><ChevronRight size={18} /></button>
-      </div>
+    <div className="relative mx-3 mb-3 rounded-[14px] border border-[#414a47] bg-[#252b2b] py-2 pr-2 pl-3.5 sm:mx-5 sm:mb-5 sm:py-2.5 sm:pl-4">
+      {research ? <div className="space-y-3 py-1 pr-1.5">
+        <div aria-live="polite" className="grid gap-4 sm:grid-cols-3">
+          <div className="flex flex-col gap-1">
+            <span className={`text-[#bac9c0] ${mono}`}>3-Class Label</span>
+            <div><span className="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold" style={{ backgroundColor: metric.bg, color: metric.text }}>{metric.label}</span></div>
+            <span className="text-xs text-[#d0d9d3]">vs. Moderate / Disengaged</span>
+          </div>
+          <div className="flex flex-col gap-1">
+            <span className={`text-[#bac9c0] ${mono}`}>Continuous Score</span>
+            <span className="text-xl font-semibold tracking-[-0.03em] tabular-nums text-white">{metric.score}</span>
+            <span className="text-xs tabular-nums text-[#d0d9d3]">Scale 0.00 – 1.00</span>
+          </div>
+          <div className="flex flex-col gap-1">
+            <span className={`text-[#bac9c0] ${mono}`}>2-Min Drop Risk</span>
+            <span className="text-xl font-semibold tracking-[-0.03em] tabular-nums text-white">{metric.risk}</span>
+            <span className="text-xs text-[#d0d9d3]">{metric.hint}</span>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#3b4341] pt-1.5">
+          <span className="text-xs text-[#bac9c0]">Compass state: <strong className="font-semibold text-white">{current.label}</strong></span>
+          {stepper}
+        </div>
+      </div> : <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <div aria-live="polite" className="min-w-0 flex-1 basis-44 py-0.5">
+          <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: current.color }}><span className="size-2 shrink-0 rounded-full bg-current" />{current.label}</div>
+          <p className="mt-1 text-sm leading-snug text-[#d0d9d3]">{current.message}</p>
+        </div>
+        {stepper}
+      </div>}
     </div>
   </section>
 }
@@ -213,18 +253,25 @@ function Journey({ point, corrections, choose }: { point: number, corrections: R
   </section>
 }
 
-function Companion({ active, deleted, setActive, restart, low, point, signal, corrections, choose, changeSignal, open, reviewed }: {
+function Companion({ active, deleted, setActive, restart, low, point, signal, corrections, choose, changeSignal, open, reviewed, course, setCourse, shared, setShared, research, setResearch }: {
   active: boolean, deleted: boolean, setActive: (v: boolean) => void, restart: () => void, low: boolean, point: number,
-  signal: number, corrections: Record<number, number>, choose: (i: number) => void, changeSignal: (i: number) => void, open: (modal: Modal) => void, reviewed: boolean
+  signal: number, corrections: Record<number, number>, choose: (i: number) => void, changeSignal: (i: number) => void, open: (modal: Modal) => void, reviewed: boolean,
+  course: number, setCourse: (i: number) => void, shared: boolean, setShared: (v: boolean) => void, research: boolean, setResearch: (v: boolean) => void
 }) {
   const reviewDate = new Date()
   reviewDate.setDate(reviewDate.getDate() + 2)
   const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(reviewDate)
+  const selectedCourse = courses[course]
   return <>
     <div className="mb-7 flex flex-wrap items-end justify-between gap-5">
-      <div><p className={`${mono} text-sage`}>01 / Student Companion</p><h1 className="mt-2 text-[clamp(2.45rem,5vw,3.5rem)] font-semibold leading-tight tracking-[-0.055em]">Your learning compass.</h1><p className="mt-2 text-muted">{active ? 'Probability & uncertainty · Sample lesson' : 'A private place to pick up where you left off.'}</p></div>
-      <div aria-label="Session preview state" role="group" className="flex flex-wrap gap-1 rounded-full border border-line bg-white p-1">
-        {[true, false].map(value => <button key={String(value)} aria-pressed={value === active} disabled={value && deleted} onClick={() => setActive(value)} className={`min-h-11 rounded-full px-4 text-sm font-semibold ${value === active ? 'bg-ink text-white' : 'text-muted hover:bg-[#eef1ed]'} disabled:opacity-50`}>{value ? 'Active' : 'Honest empty state'}</button>)}
+      <div><p className={`${mono} text-sage`}>01 / Student Companion</p><h1 className="mt-2 text-[clamp(2.45rem,5vw,3.5rem)] font-semibold leading-tight tracking-[-0.055em]">Your learning compass.</h1><p className="mt-2 text-muted">{active ? `${selectedCourse.name} · Sample lesson` : 'A private place to pick up where you left off.'}</p></div>
+      <div className="flex flex-wrap items-center gap-2">
+        <div role="tablist" aria-label="Compass view mode" className="flex flex-wrap gap-1 rounded-full border border-line bg-white p-1">
+          {([['Companion View', false], ['3-Class Research View', true]] as const).map(([label, value]) => <button key={label} role="tab" aria-selected={research === value} onClick={() => setResearch(value)} className={`min-h-11 rounded-full px-4 text-sm font-semibold transition-colors ${research === value ? 'bg-ink text-white' : 'text-muted hover:bg-[#eef1ed]'}`}>{label}</button>)}
+        </div>
+        <div aria-label="Session preview state" role="group" className="flex flex-wrap gap-1 rounded-full border border-line bg-white p-1">
+          {[true, false].map(value => <button key={String(value)} aria-pressed={value === active} disabled={value && deleted} onClick={() => setActive(value)} className={`min-h-11 rounded-full px-4 text-sm font-semibold ${value === active ? 'bg-ink text-white' : 'text-muted hover:bg-[#eef1ed]'} disabled:opacity-50`}>{value ? 'Active' : 'Honest empty state'}</button>)}
+        </div>
       </div>
     </div>
     {!active ? <section className={`${panel} flex min-h-84 flex-col items-center justify-center px-5 py-12 text-center`}>
@@ -233,8 +280,22 @@ function Companion({ active, deleted, setActive, restart, low, point, signal, co
       <p className="mt-3 max-w-md text-muted">{deleted ? 'Your sample session and corrections were removed from this tab.' : 'There’s no session data here. Until you’ve shared a learning moment, there’s no Compass position, recap, or receipt to show.'}</p>
       <button className={`${secondary} mt-6`} onClick={deleted ? restart : () => setActive(true)}>{deleted ? 'Load a fresh sample' : 'Explore the sample session'} <ArrowRight size={17} /></button>
     </section> : <div className="space-y-5">
+      <section aria-label="Cross-Course Record" className={`${panel} flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-4 py-3 sm:px-5`}>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={`${mono} mr-1 text-muted`}>Cross-Course Record</span>
+          {courses.map((item, i) => <button key={item.name} type="button" aria-pressed={i === course} onClick={() => setCourse(i)} className={`min-h-11 rounded-full px-3.5 text-sm font-medium transition-colors ${i === course ? 'bg-ink text-white' : 'border border-line bg-[#f8f9f7] text-muted hover:bg-[#eef1ed]'}`}>{item.name}</button>)}
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-sm tabular-nums text-ink">{selectedCourse.name} · {selectedCourse.done}/{selectedCourse.total} concepts mastered ({selectedCourse.pct}%)</span>
+          <Switch.Root checked={shared} onCheckedChange={setShared} aria-label="Share my record" className="group inline-flex min-h-11 items-center gap-2 rounded-full border border-line bg-[#f8f9f7] px-3.5 text-sm font-medium text-ink hover:bg-[#eef1ed]">
+            <span className="relative h-[19px] w-[34px] rounded-full bg-[#c9cecb] transition-colors group-data-[state=checked]:bg-sage"><Switch.Thumb className="block size-[13px] translate-x-[3px] translate-y-[3px] rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-[18px]" /></span>
+            <span>Share my record</span>
+          </Switch.Root>
+        </div>
+        {shared && <p role="status" className="basis-full border-t border-line pt-2.5 text-sm text-sage">Sharing is previewed only. This record has not been sent anywhere.</p>}
+      </section>
       <div className="grid items-stretch gap-5 lg:grid-cols-[minmax(0,1.22fr)_minmax(0,0.78fr)]">
-        <Instrument signal={signal} onChange={changeSignal} low={low} />
+        <Instrument signal={signal} onChange={changeSignal} low={low} research={research} />
         <section className={`${panel} flex flex-col p-4 sm:p-6`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div><p className={`${mono} text-sage`}>Your next small steps</p><h2 className="mt-1 text-2xl font-semibold tracking-[-0.04em]">Recap Pack</h2></div>
@@ -260,6 +321,29 @@ function Companion({ active, deleted, setActive, restart, low, point, signal, co
           <button className={`${secondary} text-clay`} onClick={() => open({kind: 'delete'})}><Trash2 size={15} /> Delete</button>
         </div>
       </section>
+      <details className={`${panel} group px-4 sm:px-6`}>
+        <summary className="flex min-h-13 cursor-pointer list-none items-center justify-between gap-3 py-3 text-sm font-semibold text-ink [&::-webkit-details-marker]:hidden">
+          <span>Privacy &amp; Technical Details (E1–E5 Ladder, Benchmarks &amp; 10s Fields)</span>
+          <span className="inline-flex shrink-0 items-center gap-2 text-xs font-normal text-muted">
+            <span className="hidden sm:inline">Closed by default</span>
+            <ChevronDown size={16} className="transition-transform group-open:rotate-180" aria-hidden="true" />
+          </span>
+        </summary>
+        <div className="grid gap-4 border-t border-line py-4 text-sm text-muted md:grid-cols-3">
+          <div>
+            <p className="mb-1 font-semibold text-ink">E1–E5 Experiment Ladder</p>
+            <p>E1 Playback (0.68 F1) → E2 Checks (0.74) → E3 Gaze (0.79) → E4 Coding Lab (0.82) → E5 Fusion (0.85 F1).</p>
+          </div>
+          <div>
+            <p className="mb-1 font-semibold text-ink">Benchmark Honesty</p>
+            <p>Calibrated on DAiSEE &amp; OULAD reference splits; live demo uses synthetic/on-device prototype signals.</p>
+          </div>
+          <div>
+            <p className="mb-1 font-semibold text-ink">Stored 10s Window Fields</p>
+            <p className="font-mono text-xs leading-relaxed">window_id, timestamp, visual_score, playback_score, interaction_score, confidence, occluded_flag.</p>
+          </div>
+        </div>
+      </details>
     </div>}
   </>
 }
@@ -310,15 +394,18 @@ export default function App() {
   const [retainedAnswers, saveAnswers] = useState<LessonAnswers>(noAnswers)
   const [broadcast, setBroadcast] = useState(0)
   const [modal, setModal] = useState<Modal | null>(null)
+  const [course, setCourse] = useState(0)
+  const [shared, setShared] = useState(false)
+  const [research, setResearch] = useState(false)
   const main = useRef<HTMLElement>(null)
   const signal = corrections[point] ?? concepts[point].signal
   const changeSignal = (i: number) => setCorrections(values => ({ ...values, [point]: i }))
   function clearSession() {
-    setCorrections({}); setReviewed(false); setDeleted(true); setActive(false); setPoint(2); setModal(null)
+    setCorrections({}); setReviewed(false); setDeleted(true); setActive(false); setPoint(2); setShared(false); setModal(null)
   }
   function clearAll() {
     clearSession()
-    setPreferences(defaults); saveTime(null); saveAnswers(noAnswers); setBroadcast(0); setPreview(0); setLow(false)
+    setPreferences(defaults); saveTime(null); saveAnswers(noAnswers); setBroadcast(0); setPreview(0); setLow(false); setCourse(0); setResearch(false)
   }
   function changePreferences(next: Preferences) {
     setPreferences(next)
@@ -337,7 +424,7 @@ export default function App() {
         <AnimatePresence mode="wait" initial={false}>
           <motion.div key={view} initial={low ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={low ? undefined : { opacity: 0 }} transition={low ? { duration: 0 } : spring}>
             {view === 'Home' ? <Home go={go} preview={preview} setPreview={setPreview} low={low} /> : view === 'Companion' ?
-              <Companion active={active} deleted={deleted} setActive={setActive} restart={() => { setDeleted(false); setActive(true); setPoint(2) }} low={low} point={point} signal={signal} corrections={corrections} choose={setPoint} changeSignal={changeSignal} open={setModal} reviewed={reviewed} /> :
+              <Companion active={active} deleted={deleted} setActive={setActive} restart={() => { setDeleted(false); setActive(true); setPoint(2) }} low={low} point={point} signal={signal} corrections={corrections} choose={setPoint} changeSignal={changeSignal} open={setModal} reviewed={reviewed} course={course} setCourse={setCourse} shared={shared} setShared={setShared} research={research} setResearch={setResearch} /> :
               view === 'Classroom' ? <Classroom broadcast={broadcast} preferences={preferences} retainedTime={retainedTime} saveTime={saveTime} retainedAnswers={retainedAnswers} saveAnswers={saveAnswers} lost={chapter => {
                 setPoint(chapter); setCorrections(values => ({ ...values, [chapter]: 1 })); setDeleted(false); setActive(true)
               }} /> : view === 'Teacher' ? <TeacherStudio broadcast={broadcast} send={() => setBroadcast(value => value + 1)} /> :
