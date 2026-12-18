@@ -353,30 +353,29 @@ class AnalyticsRepository:
         return window
 
     async def get_latest_student_window(
-        self, institution_id: str, student_id: str
+        self, institution_id: str, student_id: str, lecture_id: str | None = None
     ) -> EngagementWindow | None:
-        stmt = (
-            select(EngagementWindow)
-            .where(
-                EngagementWindow.institution_id == institution_id,
-                EngagementWindow.student_id == student_id,
-            )
-            .order_by(EngagementWindow.timestamp.desc())
-            .limit(1)
+        stmt = select(EngagementWindow).where(
+            EngagementWindow.institution_id == institution_id,
+            EngagementWindow.student_id == student_id,
         )
+        if lecture_id is not None:
+            stmt = stmt.where(EngagementWindow.lecture_id == lecture_id)
+        stmt = stmt.order_by(EngagementWindow.timestamp.desc()).limit(1)
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
     async def get_student_overview(
         self, institution_id: str, student_id: str, lecture_id: str
     ) -> EngagementOverviewResponse:
         courses = await self.list_courses_mastery(institution_id)
-        recap_items = await self.list_recap_items(institution_id)
+        recap_items = await self.list_recap_items(institution_id, lecture_id=lecture_id)
 
         windows_stmt = (
             select(EngagementWindow)
             .where(
                 EngagementWindow.institution_id == institution_id,
                 EngagementWindow.student_id == student_id,
+                EngagementWindow.lecture_id == lecture_id,
             )
             .order_by(EngagementWindow.timestamp.desc())
             .limit(12)
@@ -449,7 +448,9 @@ class AnalyticsRepository:
         student_id: str,
         req: EngagementCorrectionRequest,
     ) -> EngagementWindow | None:
-        window = await self.get_latest_student_window(institution_id, student_id)
+        window = await self.get_latest_student_window(
+            institution_id, student_id, lecture_id=req.lecture_id
+        )
         if window is None:
             return None
         if req.corrected_state is not None:
@@ -464,6 +465,17 @@ class AnalyticsRepository:
     async def list_courses_mastery(self, institution_id: str) -> list[CourseMasteryOut]:
         stmt = select(Course).where(Course.institution_id == institution_id).order_by(Course.code)
         courses = list((await self.db.execute(stmt)).scalars().all())
+        lec_stmt = (
+            select(LectureSession)
+            .where(LectureSession.institution_id == institution_id)
+            .order_by(LectureSession.started_at.desc())
+        )
+        lectures = list((await self.db.execute(lec_stmt)).scalars().all())
+        default_by_course: dict[str, str] = {}
+        for lec in lectures:
+            if lec.course_id not in default_by_course:
+                default_by_course[lec.course_id] = lec.id
+
         return [
             CourseMasteryOut(
                 course_id=course.id,
@@ -475,6 +487,7 @@ class AnalyticsRepository:
                 mastery_pct=int(
                     round((course.concepts_mastered / max(1, course.concepts_total)) * 100)
                 ),
+                default_lecture_id=default_by_course.get(course.id),
             )
             for course in courses
         ]

@@ -209,6 +209,7 @@ class CourseMasteryOut(BaseModel):
     concepts_total: int
     instructor_name: str
     mastery_pct: int = Field(ge=0, le=100)
+    default_lecture_id: str | None = None
 
 
 class RecapItemOut(BaseModel):

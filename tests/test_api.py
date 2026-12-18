@@ -381,6 +381,11 @@ async def test_lecture_creation_and_join_code_enrollment(client: AsyncClient) ->
     teacher_headers, _ = await _demo_headers(client, "kavita@engageai.edu")
     student_headers, _ = await _register_student(client, email="joiner@uni.edu", student_id="stu-joiner")
 
+    detail = await client.get("/api/lectures/lec-cs301-04", headers=student_headers)
+    assert detail.status_code == 200
+    assert detail.json()["join_code"] == "CS301B"
+    assert len(detail.json()["chapters"]) == 4
+
     created = await client.post(
         "/api/lectures",
         headers=teacher_headers,
@@ -431,6 +436,19 @@ async def test_empty_student_engagement_honest_state(client: AsyncClient) -> Non
     assert data["confidence"] == 0
     assert data["drop_risk_pct"] is None
     assert data["compass_state"] is None
+
+
+async def test_per_course_engagement_switching(client: AsyncClient) -> None:
+    headers, _ = await _demo_headers(client, "aarav@engageai.edu")
+    cs204 = (await client.get("/api/engagement/stu-aarav", params={"lecture_id": "lec-cs204-12"}, headers=headers)).json()
+    cs301 = (await client.get("/api/engagement/stu-aarav", params={"lecture_id": "lec-cs301-04"}, headers=headers)).json()
+    assert cs204["compass_state"] == "On Track"
+    assert cs301["compass_state"] == "Stuck but Trying"
+    assert cs204["continuous_score"] != cs301["continuous_score"]
+    course_map = {c["code"]: c["default_lecture_id"] for c in cs204["courses"]}
+    assert course_map["CS-204"] == "lec-cs204-12"
+    assert course_map["CS-301"] == "lec-cs301-04"
+    assert course_map["MA-108"] == "lec-ma108-09"
 
 
 async def test_auth_consent_and_delete_all_cascade(client: AsyncClient) -> None:

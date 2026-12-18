@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.security import TokenPayload, get_current_user, require_role
 from app.models.domain import Course
-from app.repositories.analytics_repo import AnalyticsRepository
+from app.repositories.analytics_repo import AnalyticsRepository, lecture_to_out
 from app.schemas.api import (
     ClassDashboardResponse,
     ExportFormat,
@@ -35,6 +35,20 @@ async def list_lectures(
     """List lectures in the authenticated user's institution."""
     repo = AnalyticsRepository(db)
     return await repo.list_lectures(user.institution_id)
+
+
+@router.get("/lectures/{lecture_id}", response_model=LectureOut)
+async def get_lecture_details(
+    lecture_id: str,
+    user: TokenPayload = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> LectureOut:
+    """Fetch metadata, chapters, and join code for a single lecture session."""
+    repo = AnalyticsRepository(db)
+    lecture = await repo.get_lecture(user.institution_id, lecture_id)
+    if lecture is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lecture not found.")
+    return lecture_to_out(lecture)
 
 
 @router.post("/lectures", response_model=LectureOut, status_code=status.HTTP_201_CREATED)
