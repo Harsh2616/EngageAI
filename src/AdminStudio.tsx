@@ -53,7 +53,7 @@ export default function AdminStudio({ ended, onEndSession }: {
           })),
         )
       }
-    })
+    }).catch(() => null)
     return () => { ignore = true }
   }, [])
 
@@ -169,7 +169,7 @@ export default function AdminStudio({ ended, onEndSession }: {
             setConnected(nextConnected)
             void connectAdminLms({ provider, endpoint_url: url, connected: nextConnected }).then(res => {
               if (res) setConnected(res.connected)
-            })
+            }).catch(() => null)
           }}
           className="flex flex-wrap items-center gap-2.5"
         >
@@ -233,7 +233,7 @@ export default function AdminStudio({ ended, onEndSession }: {
                   onEndSession(target.name)
                   setRows(prev => prev.map(r => (r.id === target.id || r.name === target.name ? { ...r, active: false } : r)))
                   if (target.id) {
-                    void signOutAdminSession(target.id)
+                    void signOutAdminSession(target.id).catch(() => null)
                   }
                 }}
               >

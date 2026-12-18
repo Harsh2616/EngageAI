@@ -298,9 +298,11 @@ function Companion({ active, deleted, setActive, restart, low, point, signal, co
   const storedFieldsText = engagement?.stored_10s_fields?.length
     ? `${engagement.stored_10s_fields.join(', ')}.`
     : 'window_id, timestamp, visual_score, playback_score, interaction_score, confidence, occluded_flag.'
-  const liveMetric = engagement && signal === compassToSignal[engagement.compass_state]
-    ? { label: engagement.research_label, score: engagement.continuous_score.toFixed(2), risk: engagement.drop_risk_label }
-    : null
+  const liveMetric = engagement && engagement.has_data && engagement.compass_state && engagement.continuous_score !== null && signal === compassToSignal[engagement.compass_state]
+    ? { label: engagement.research_label ?? 'Pending', score: engagement.continuous_score.toFixed(2), risk: engagement.drop_risk_label ?? 'Pending' }
+    : engagement && !engagement.has_data
+      ? { label: 'Awaiting Data', score: '—', risk: 'No windows yet' }
+      : null
   return <>
     <div className="mb-7 flex flex-wrap items-end justify-between gap-5">
       <div><p className={`${mono} text-sage`}>01 / Student Companion</p><h1 className="mt-2 text-[clamp(2.45rem,5vw,3.5rem)] font-semibold leading-tight tracking-[-0.055em]">Your learning compass.</h1><p className="mt-2 text-muted">{active ? `${selectedCourse.name} · Sample lesson` : 'A private place to pick up where you left off.'}</p></div>
@@ -453,7 +455,7 @@ export default function App() {
       if (ignore || !res) return
       setEngagement(res)
       setShared(res.shared_record)
-    })
+    }).catch(() => null)
     return () => { ignore = true }
   }, [view])
 
@@ -463,7 +465,7 @@ export default function App() {
       if (!res) return
       setShared(res.shared_record)
       setEngagement(prev => (prev ? { ...prev, shared_record: res.shared_record } : prev))
-    })
+    }).catch(() => null)
   }
 
   function handleCorrectSignal(i: number) {
@@ -472,7 +474,7 @@ export default function App() {
     void correctEngagement(getActiveStudentId(), { corrected_state: state }).then(res => {
       if (!res) return
       setEngagement(prev => (prev ? { ...prev, compass_state: res.compass_state } : prev))
-    })
+    }).catch(() => null)
   }
   function clearSession() {
     setCorrections({}); setReviewed(false); setDeleted(true); setActive(false); setPoint(2); setShared(false); setModal(null)

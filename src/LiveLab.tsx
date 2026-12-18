@@ -67,7 +67,7 @@ export default function LiveLab() {
       occluded_flag: occluded,
     }).then(res => {
       if (res) setReconciled(res)
-    })
+    }).catch(() => null)
   }, [])
 
   useEffect(() => {

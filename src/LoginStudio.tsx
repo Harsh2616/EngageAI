@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ArrowLeft, ArrowRight, GraduationCap, Presentation, ShieldCheck } from 'lucide-react'
 import { dark, mono, panel, type Role } from './studio-ui'
-import { getActiveStudentId, loginWithConsent, saveConsent } from './services/api'
+import { ApiHttpError, getAccessToken, getActiveStudentId, loginWithConsent, registerAccount, saveConsent } from './services/api'
 
 export type ConsentPrefs = [boolean, boolean, boolean]
 export const defaultConsentPrefs: ConsentPrefs = [false, false, false]
@@ -42,9 +42,9 @@ const demoRoles = [
 const field = 'mt-1.5 block min-h-11 w-full rounded-xl border border-line bg-white px-3.5 py-2.5 text-sm text-ink placeholder:text-muted'
 
 const demoCredentials: Record<Role, { email: string; user_name: string; student_id: string }> = {
-  Student: { email: 'aarav.mehta@university.edu', user_name: 'Aarav Mehta', student_id: 'stu-aarav' },
-  Teacher: { email: 'kavita.rao@university.edu', user_name: 'Dr. Kavita Rao', student_id: 'tea-kavita' },
-  Admin: { email: 'neha.kulkarni@university.edu', user_name: 'Neha Kulkarni', student_id: 'adm-neha' },
+  Student: { email: 'aarav@engageai.edu', user_name: 'Aarav Mehta', student_id: 'stu-aarav' },
+  Teacher: { email: 'kavita@engageai.edu', user_name: 'Dr. Kavita Rao', student_id: 'tch-kavita' },
+  Admin: { email: 'neha@engageai.edu', user_name: 'Neha Kulkarni', student_id: 'adm-neha' },
 }
 
 export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
@@ -53,25 +53,44 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
   onEnter: (role: Role) => void
   onHome: () => void
 }) {
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin')
+  const [userName, setUserName] = useState('')
+  const [signupRole, setSignupRole] = useState<Role>('Student')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [authError, setAuthError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
 
   async function handleDemoRole(role: Role) {
+    setAuthError('')
+    setSubmitting(true)
     const creds = demoCredentials[role]
-    await loginWithConsent({
-      email: creds.email,
-      role,
-      user_name: creds.user_name,
-      student_id: creds.student_id,
-      compass_playback_checks: prefs[0],
-      anonymous_class_map: prefs[1],
-      optional_camera_cues: prefs[2],
-    })
-    onEnter(role)
+    try {
+      const res = await loginWithConsent({
+        email: creds.email,
+        is_demo: true,
+        role,
+        user_name: creds.user_name,
+        student_id: creds.student_id,
+        compass_playback_checks: prefs[0],
+        anonymous_class_map: prefs[1],
+        optional_camera_cues: prefs[2],
+      })
+      onEnter(res ? res.role : role)
+    } catch (err) {
+      if (err instanceof ApiHttpError) {
+        setAuthError(err.detail)
+      } else {
+        setAuthError('Unable to reach EngageAI auth service.')
+      }
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   function handleConsentToggle(index: number, checked: boolean) {
     onTogglePref(index, checked)
+    if (!getAccessToken()) return
     const next: ConsentPrefs = [
       index === 0 ? checked : prefs[0],
       index === 1 ? checked : prefs[1],
@@ -83,7 +102,7 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
       anonymous_class_map: next[1],
       optional_camera_cues: next[2],
       retention_days: 30,
-    })
+    }).catch(() => null)
   }
 
   return (
@@ -153,23 +172,102 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
         <form
           onSubmit={async event => {
             event.preventDefault()
-            await loginWithConsent({
-              email: email.trim() || 'you@university.edu',
-              role: 'Student',
-              compass_playback_checks: prefs[0],
-              anonymous_class_map: prefs[1],
-              optional_camera_cues: prefs[2],
-            })
-            onEnter('Student')
+            setAuthError('')
+            setSubmitting(true)
+            try {
+              const targetEmail = email.trim()
+              const res = mode === 'signup'
+                ? await registerAccount({
+                    email: targetEmail,
+                    password,
+                    user_name: userName.trim() || 'Student User',
+                    role: signupRole,
+                    compass_playback_checks: prefs[0],
+                    anonymous_class_map: prefs[1],
+                    optional_camera_cues: prefs[2],
+                  })
+                : await loginWithConsent({
+                    email: targetEmail,
+                    password,
+                    is_demo: false,
+                    compass_playback_checks: prefs[0],
+                    anonymous_class_map: prefs[1],
+                    optional_camera_cues: prefs[2],
+                  })
+              onEnter(res ? res.role : signupRole)
+            } catch (err) {
+              if (err instanceof ApiHttpError) {
+                setAuthError(err.detail)
+              } else {
+                setAuthError('Unable to reach EngageAI auth service.')
+              }
+            } finally {
+              setSubmitting(false)
+            }
           }}
           className={`${panel} w-full max-w-lg space-y-5 p-6 shadow-[0_14px_34px_-24px_#191c1e2e] sm:p-8`}
         >
-          <div>
-            <h2 className="text-2xl font-semibold tracking-[-0.035em] text-ink">Sign in &amp; set consent</h2>
-            <p className="mt-1 text-sm leading-relaxed text-muted">
-              Choose what EngageAI may use. Every setting is optional and unticked by default.
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-2xl font-semibold tracking-[-0.035em] text-ink">
+                {mode === 'signin' ? 'Sign in & set consent' : 'Create account & consent'}
+              </h2>
+              <p className="mt-1 text-sm leading-relaxed text-muted">
+                Choose what EngageAI may use. Every setting is optional and unticked by default.
+              </p>
+            </div>
+            <div className="inline-flex rounded-xl border border-line bg-ivory p-1 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => { setMode('signin'); setAuthError('') }}
+                className={`rounded-lg px-3 py-1.5 transition-colors ${mode === 'signin' ? 'bg-ink text-white' : 'text-muted hover:text-ink'}`}
+              >
+                Sign in
+              </button>
+              <button
+                type="button"
+                onClick={() => { setMode('signup'); setAuthError('') }}
+                className={`rounded-lg px-3 py-1.5 transition-colors ${mode === 'signup' ? 'bg-ink text-white' : 'text-muted hover:text-ink'}`}
+              >
+                Create account
+              </button>
+            </div>
           </div>
+
+          {authError && (
+            <p role="alert" className="rounded-xl border border-[#e3b9aa] bg-[#f6eae5] px-3.5 py-2.5 text-sm font-medium text-clay">
+              {authError}
+            </p>
+          )}
+
+          {mode === 'signup' && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-sm font-medium text-ink">
+                Full Name
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  value={userName}
+                  onChange={event => setUserName(event.target.value)}
+                  placeholder="e.g. Aarav Mehta"
+                  className={field}
+                />
+              </label>
+              <label className="block text-sm font-medium text-ink">
+                Role
+                <select
+                  value={signupRole}
+                  onChange={event => setSignupRole(event.target.value as Role)}
+                  className={field}
+                >
+                  <option value="Student">Student</option>
+                  <option value="Teacher">Teacher</option>
+                  <option value="Admin">Admin</option>
+                </select>
+              </label>
+            </div>
+          )}
 
           <label className="block text-sm font-medium text-ink">
             Email or University ID
@@ -215,12 +313,12 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
             ))}
           </fieldset>
 
-          <button type="submit" className={`${dark} min-h-12 w-full justify-center`}>
-            Sign in to EngageAI <ArrowRight size={17} />
+          <button type="submit" disabled={submitting} className={`${dark} min-h-12 w-full justify-center disabled:opacity-60`}>
+            {mode === 'signin' ? 'Sign in to EngageAI' : 'Create EngageAI account'} <ArrowRight size={17} />
           </button>
 
           <div className="space-y-2 border-t border-line pt-4 text-xs leading-relaxed text-muted">
-            <p>Demo only. Use sample credentials, not a real password. No account is created and nothing is submitted to a server.</p>
+            <p>Account sign-in, password verification, and DPDP consent preferences are persisted by the FastAPI backend. 1-click evaluator logins require DEMO_MODE=true.</p>
             <p>
               Compliant with India’s <strong className="font-semibold text-ink">Digital Personal Data Protection (DPDP) Act, 2023</strong> (verifiable parental consent required for learners under 18) and <strong className="font-semibold text-ink">EU AI Act</strong> educational safeguards prohibiting emotion inference for grading or profiling.
             </p>

@@ -312,9 +312,9 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
       if (ignore || !poll) return
       setActivePoll(poll)
       setLivePollPush(c => c + 1)
-    })
+    }).catch(() => null)
     const unsubscribe = subscribeToLectureStream('lec-cs204-12', {
-      onPollBroadcast: poll => {
+      onPoll: poll => {
         setActivePoll(poll)
         setLivePollAnswer('')
         setLivePollPush(c => c + 1)
@@ -343,7 +343,7 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
         interaction_score: answers.checked || livePollAnswer ? 0.90 : 0.76,
         camera_active: camActive,
         occluded_flag: mode === 'Live Class' && covered,
-      })
+      }).catch(() => null)
     }, 10000)
 
     return () => window.clearInterval(id)
@@ -397,10 +397,11 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
       playback_score: 0.40,
       interaction_score: 0.72,
       camera_active: false,
+      occluded_flag: false,
       i_am_lost: true,
       consented_support: true,
       support_note: `Requested help at ${chapters[targetChapter]?.short ?? 'lesson step'}`,
-    })
+    }).catch(() => null)
   }
   function handleRespondPoll(choice: string, confidence: number) {
     if (!activePoll) return
@@ -408,7 +409,7 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
       student_id: getActiveStudentId(),
       choice,
       confidence,
-    })
+    }).catch(() => null)
   }
   function openLabView() {
     if (openLiveLab) { openLiveLab(); return }
@@ -730,9 +731,10 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
                 playback_score: ok ? 0.85 : 0.62,
                 interaction_score: ok ? 0.92 : 0.70,
                 camera_active: false,
+                occluded_flag: false,
                 coding_runs: nextRuns,
                 coding_errors: ok ? 0 : 2,
-              })
+              }).catch(() => null)
             }}
             className="flex flex-wrap items-end gap-3 border-t border-[#3b4341] pt-4"
           >

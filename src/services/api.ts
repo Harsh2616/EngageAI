@@ -1,56 +1,130 @@
-import type { Role } from '../studio-ui'
+export type RoleType = 'Student' | 'Teacher' | 'Admin'
+export type ClassroomMode = 'Recorded' | 'Live Class' | 'Coding Lab'
+export type CompassState =
+  | 'On Track'
+  | 'Deep Focus'
+  | 'Stuck but Trying'
+  | 'Drifting'
+  | 'Needs Check-In'
+export type ResearchLabel = 'Highly Engaged' | 'Moderately Engaged' | 'Disengaged'
 
-const rawApiUrl = (import.meta.env.VITE_API_URL as string | undefined)?.trim().replace(/\/+$/, '')
+const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
+const isDev = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV)
 
-export const API_BASE_URL = rawApiUrl || (import.meta.env.DEV ? 'http://127.0.0.1:8000' : '')
-export const SSE_BASE_URL = rawApiUrl || 'http://127.0.0.1:8000'
+export const API_BASE_URL: string =
+  env.VITE_API_URL ?? (isDev ? '' : 'http://127.0.0.1:8000')
+export const SSE_BASE_URL: string =
+  env.VITE_SSE_URL ?? env.VITE_API_URL ?? 'http://127.0.0.1:8000'
 
-const TOKEN_KEY = 'engageai_jwt'
+const TOKEN_KEY = 'engageai_jwt_token'
 const STUDENT_ID_KEY = 'engageai_student_id'
-const DEFAULT_STUDENT_ID = 'stu-aarav'
 
-let memoryToken: string | null = null
-let memoryStudentId: string = DEFAULT_STUDENT_ID
+export class ApiHttpError extends Error {
+  readonly status: number
+  readonly detail: string
 
-export function getAuthToken(): string | null {
-  if (memoryToken) return memoryToken
-  try {
-    return window.sessionStorage.getItem(TOKEN_KEY)
-  } catch {
-    return null
+  constructor(status: number, detail: string) {
+    super(`HTTP ${status}: ${detail}`)
+    this.name = 'ApiHttpError'
+    this.status = status
+    this.detail = detail
   }
 }
 
-export function setAuthToken(token: string | null): void {
-  memoryToken = token
-  try {
-    if (token) window.sessionStorage.setItem(TOKEN_KEY, token)
-    else window.sessionStorage.removeItem(TOKEN_KEY)
-  } catch {
-    /* ignore storage restrictions */
-  }
+let lastApiError: ApiHttpError | null = null
+
+export function getLastApiError(): ApiHttpError | null {
+  return lastApiError
+}
+
+export function getAccessToken(): string | null {
+  if (typeof window === 'undefined') return null
+  return window.localStorage.getItem(TOKEN_KEY)
+}
+
+export function setAccessToken(token: string | null): void {
+  if (typeof window === 'undefined') return
+  if (token) window.localStorage.setItem(TOKEN_KEY, token)
+  else window.localStorage.removeItem(TOKEN_KEY)
 }
 
 export function getActiveStudentId(): string {
-  try {
-    return window.sessionStorage.getItem(STUDENT_ID_KEY) || memoryStudentId
-  } catch {
-    return memoryStudentId
-  }
+  if (typeof window === 'undefined') return 'stu-aarav'
+  return window.localStorage.getItem(STUDENT_ID_KEY) || 'stu-aarav'
 }
 
 export function setActiveStudentId(studentId: string): void {
-  memoryStudentId = studentId
-  try {
-    window.sessionStorage.setItem(STUDENT_ID_KEY, studentId)
-  } catch {
-    /* ignore storage restrictions */
+  if (typeof window === 'undefined') return
+  window.localStorage.setItem(STUDENT_ID_KEY, studentId)
+}
+
+export function clearAuthSession(): void {
+  setAccessToken(null)
+  if (typeof window !== 'undefined') {
+    window.localStorage.removeItem(STUDENT_ID_KEY)
   }
 }
 
-export type ClassroomMode = 'Recorded' | 'Live Class' | 'Coding Lab'
-export type CompassState = 'On Track' | 'Deep Focus' | 'Stuck but Trying' | 'Drifting' | 'Needs Check-In'
-export type ResearchLabel = 'Highly Engaged' | 'Moderately Engaged' | 'Disengaged'
+function buildHeaders(extra?: HeadersInit): HeadersInit {
+  const token = getAccessToken()
+  return {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(extra ?? {}),
+  }
+}
+
+async function parseErrorDetail(res: Response): Promise<string> {
+  try {
+    const body = (await res.json()) as { detail?: unknown }
+    if (typeof body?.detail === 'string') return body.detail
+    if (Array.isArray(body?.detail) && body.detail.length > 0) {
+      return body.detail
+        .map((item) =>
+          typeof item === 'object' && item !== null && 'msg' in item
+            ? String((item as { msg?: unknown }).msg ?? 'Validation error')
+            : String(item),
+        )
+        .join('; ')
+    }
+  } catch {
+    // Non-JSON error body
+  }
+  return res.statusText || 'Request failed'
+}
+
+async function safeRequest<T>(
+  path: string,
+  init: RequestInit | undefined,
+  fallback: T,
+): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers: buildHeaders(init?.headers),
+      signal: init?.signal ?? AbortSignal.timeout(4500),
+    })
+  } catch {
+    // Offline / timeout -> preserve graceful fallback mode
+    return fallback
+  }
+
+  if (!res.ok) {
+    const detail = await parseErrorDetail(res)
+    const err = new ApiHttpError(res.status, detail)
+    lastApiError = err
+    // Surface client/auth/validation errors (401/403/404/409/413/422/429) explicitly
+    if (res.status >= 400 && res.status < 500) {
+      throw err
+    }
+    return fallback
+  }
+
+  lastApiError = null
+  if (res.status === 204) return fallback
+  return (await res.json()) as T
+}
 
 export interface HealthComponent {
   title: string
@@ -65,9 +139,22 @@ export interface HealthResponse {
   min_privacy_group_size: number
 }
 
-export interface LoginRequest {
+export interface RegisterRequest {
   email: string
-  role: Role
+  password: string
+  user_name: string
+  role: RoleType
+  student_id?: string
+  compass_playback_checks?: boolean
+  anonymous_class_map?: boolean
+  optional_camera_cues?: boolean
+}
+
+export interface LoginConsentRequest {
+  email: string
+  password?: string
+  is_demo?: boolean
+  role?: RoleType
   user_name?: string
   student_id?: string
   compass_playback_checks?: boolean
@@ -79,9 +166,10 @@ export interface LoginResponse {
   access_token: string
   token_type: string
   session_id: string
-  role: Role
+  role: RoleType
   user_name: string
   student_id: string
+  email: string
   institution_id: string
 }
 
@@ -95,12 +183,6 @@ export interface UserSessionOut {
   active: boolean
 }
 
-export interface LMSConnectRequest {
-  provider: string
-  endpoint_url: string
-  connected: boolean
-}
-
 export interface LMSConfigOut {
   id: string
   institution_id: string
@@ -110,20 +192,14 @@ export interface LMSConfigOut {
   last_synced_at: string | null
 }
 
-export interface ConsentUpdateRequest {
-  student_id: string
-  compass_playback_checks: boolean
-  anonymous_class_map: boolean
-  optional_camera_cues: boolean
-  retention_days: number
-}
-
 export interface ConsentOut {
   student_id: string
   institution_id: string
   compass_playback_checks: boolean
   anonymous_class_map: boolean
   optional_camera_cues: boolean
+  remember_lesson_position: boolean
+  keep_practice_answers: boolean
   retention_days: number
   updated_at: string
 }
@@ -133,22 +209,31 @@ export interface DeleteAllResponse {
   deleted_windows: number
   deleted_poll_responses: number
   deleted_consents: number
+  deleted_enrollments?: number
   status: string
 }
 
 export interface IngestWindowRequest {
   student_id: string
-  lecture_id?: string
-  chapter_index?: number
-  mode?: ClassroomMode
-  visual_score?: number | null
+  lecture_id: string
+  chapter_index: number
+  concept_id?: string
+  mode: ClassroomMode
+  visual_score: number | null
   playback_score: number
   interaction_score: number
-  camera_active?: boolean
-  occluded_flag?: boolean
+  camera_active: boolean
+  occluded_flag: boolean
   i_am_lost?: boolean
   coding_runs?: number
   coding_errors?: number
+  confidence_tap?: number | null
+  attempts?: number
+  hints_used?: number
+  help_requests?: number
+  questions_asked?: number
+  teach_back_score?: number | null
+  depth_level?: number
   consented_support?: boolean
   support_note?: string | null
 }
@@ -157,36 +242,38 @@ export interface IngestWindowResponse {
   window_id: string
   student_id: string
   lecture_id: string
+  chapter_index: number
+  concept_id?: string | null
   mode: ClassroomMode
-  timestamp: string
-  visual_score: number
-  playback_score: number
-  interaction_score: number
   visual_contribution: number
   playback_contribution: number
   interaction_contribution: number
   total_score: number
   confidence: number
-  camera_active: boolean
-  occluded_flag: boolean
+  evidence_quality: number
+  zero_camera_penalty: boolean
+  confidence_tap?: number | null
+  teach_back_score?: number | null
   compass_state: CompassState
   research_label: ResearchLabel
   drop_risk_pct: number
-  drop_risk_label: string
-  zero_camera_penalty: boolean
+  timestamp: string
 }
 
 export interface CourseMasteryOut {
-  id: string
+  course_id: string
   code: string
   title: string
   concepts_mastered: number
   concepts_total: number
+  instructor_name: string
   mastery_pct: number
 }
 
 export interface RecapItemOut {
   id: string
+  lecture_id: string
+  course_id: string
   chapter_index: number
   timestamp_label: string
   title: string
@@ -198,63 +285,64 @@ export interface RecapItemOut {
 export interface BenchmarkStepOut {
   step: string
   f1_score: number
+  stage: string
+  title: string
+  summary: string
+  metric: string
+}
+
+export interface SessionReceiptOut {
+  collected: string
+  inferred: string
+  visibility: string
 }
 
 export interface EngagementOverviewResponse {
   student_id: string
-  compass_state: CompassState
-  effort: number
-  understanding: number
-  research_label: ResearchLabel
-  continuous_score: number
-  drop_risk_pct: number
-  drop_risk_label: string
+  lecture_id: string
+  has_data: boolean
+  compass_state: CompassState | null
+  research_label: ResearchLabel | null
+  continuous_score: number | null
   confidence: number
+  drop_risk_pct: number | null
+  drop_risk_label: string | null
+  zero_camera_penalty: boolean
   shared_record: boolean
+  stored_10s_fields: string[]
   courses: CourseMasteryOut[]
   recap_pack: RecapItemOut[]
-  session_receipt: Record<string, string>
   e1_e5_ladder: BenchmarkStepOut[]
   benchmark_note: string
-  stored_10s_fields: string[]
-}
-
-export interface EngagementCorrectionRequest {
-  corrected_state?: CompassState
-  share_record?: boolean
-}
-
-export interface EngagementCorrectionResponse {
-  student_id: string
-  compass_state: CompassState
-  shared_record: boolean
-  preview_notice: string
+  session_receipt: SessionReceiptOut
+  last_updated: string | null
 }
 
 export interface LectureOut {
   id: string
+  institution_id: string
   course_id: string
   title: string
   mode: string
   instructor_name: string
   participant_count: number
+  join_code?: string | null
+  chapters?: string[]
   started_at: string
   active: boolean
 }
 
-export interface LectureCreateRequest {
-  course_id?: string
-  title: string
-  mode?: ClassroomMode
-  instructor_name?: string
-  participant_count?: number
+export interface JoinLectureResponse {
+  enrolled: boolean
+  lecture: LectureOut
 }
 
 export interface ChapterLostSummary {
   chapter_index: number
   title: string
-  visible: boolean
+  total_windows: number
   reported_lost: number | null
+  visible: boolean
   status: string
 }
 
@@ -271,19 +359,17 @@ export interface SupportEntryOut {
 
 export interface ClassDashboardResponse {
   lecture: LectureOut
-  privacy_threshold: number
+  lecture_id: string
+  lecture_title: string
+  course_code: string
   total_participants: number
+  participant_count: number
+  privacy_threshold: number
   compass_breakdown: Record<string, number>
+  do_next_recommendation: string
   lost_moment_map: ChapterLostSummary[]
   drop_forecast_pct: number[]
   support_list: SupportEntryOut[]
-}
-
-export interface PollBroadcastRequest {
-  lecture_id?: string
-  question: string
-  options: string[]
-  duration_seconds?: number
 }
 
 export interface PollOut {
@@ -297,251 +383,271 @@ export interface PollOut {
   expires_at: string
 }
 
-export interface PollRespondRequest {
-  student_id: string
-  choice: string
-  confidence?: number
+export async function fetchHealth(): Promise<HealthResponse | null> {
+  return safeRequest<HealthResponse | null>('/api/health', { method: 'GET' }, null)
 }
 
-export interface PollRespondResponse {
-  poll_id: string
-  student_id: string
-  choice: string
-  confidence: number
-  recorded: boolean
-}
-
-async function safeRequest<T>(path: string, init?: RequestInit): Promise<T | null> {
-  try {
-    const token = getAuthToken()
-    const headers = new Headers(init?.headers)
-    if (!headers.has('Content-Type') && init?.body) {
-      headers.set('Content-Type', 'application/json')
-    }
-    if (token && !headers.has('Authorization')) {
-      headers.set('Authorization', `Bearer ${token}`)
-    }
-
-    const response = await fetch(`${API_BASE_URL}${path}`, {
-      ...init,
-      headers,
-      signal: init?.signal ?? AbortSignal.timeout(3500),
-    })
-    if (!response.ok) return null
-    return (await response.json()) as T
-  } catch {
-    return null
-  }
-}
-
-export function fetchHealth(): Promise<HealthResponse | null> {
-  return safeRequest<HealthResponse>('/api/health')
-}
-
-export async function loginWithConsent(payload: LoginRequest): Promise<LoginResponse | null> {
-  const res = await safeRequest<LoginResponse>('/api/auth/login', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
+export async function registerAccount(payload: RegisterRequest): Promise<LoginResponse | null> {
+  const res = await safeRequest<LoginResponse | null>(
+    '/api/auth/register',
+    { method: 'POST', body: JSON.stringify(payload) },
+    null,
+  )
   if (res) {
-    setAuthToken(res.access_token)
+    setAccessToken(res.access_token)
     setActiveStudentId(res.student_id)
   }
   return res
 }
 
-export function fetchAdminSessions(): Promise<UserSessionOut[] | null> {
-  return safeRequest<UserSessionOut[]>('/api/admin/sessions')
-}
-
-export function signOutAdminSession(sessionId: string): Promise<UserSessionOut | null> {
-  return safeRequest<UserSessionOut>(`/api/admin/sessions/${encodeURIComponent(sessionId)}`, {
-    method: 'DELETE',
-  })
-}
-
-export function connectAdminLms(payload: LMSConnectRequest): Promise<LMSConfigOut | null> {
-  return safeRequest<LMSConfigOut>('/api/admin/lms/connect', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
-}
-
-export function fetchConsent(studentId: string = getActiveStudentId()): Promise<ConsentOut | null> {
-  return safeRequest<ConsentOut>(`/api/consent/${encodeURIComponent(studentId)}`)
-}
-
-export function saveConsent(payload: ConsentUpdateRequest): Promise<ConsentOut | null> {
-  return safeRequest<ConsentOut>('/api/consent', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
-}
-
-export async function deleteAllStudentData(
-  studentId: string = getActiveStudentId(),
-): Promise<DeleteAllResponse | null> {
-  const res = await safeRequest<DeleteAllResponse>(`/api/privacy/delete-all/${encodeURIComponent(studentId)}`, {
-    method: 'DELETE',
-  })
+export async function loginWithConsent(payload: LoginConsentRequest): Promise<LoginResponse | null> {
+  const res = await safeRequest<LoginResponse | null>(
+    '/api/auth/login',
+    { method: 'POST', body: JSON.stringify(payload) },
+    null,
+  )
   if (res) {
-    setAuthToken(null)
+    setAccessToken(res.access_token)
+    setActiveStudentId(res.student_id)
   }
   return res
 }
 
-export function ingestWindow(payload: IngestWindowRequest): Promise<IngestWindowResponse | null> {
-  return safeRequest<IngestWindowResponse>('/api/ingest/window', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
+export async function fetchAdminSessions(): Promise<UserSessionOut[] | null> {
+  return safeRequest<UserSessionOut[] | null>('/api/admin/sessions', { method: 'GET' }, null)
 }
 
-export function fetchEngagement(
-  studentId: string = getActiveStudentId(),
+export async function signOutAdminSession(sessionId: string): Promise<UserSessionOut | null> {
+  return safeRequest<UserSessionOut | null>(
+    `/api/admin/sessions/${encodeURIComponent(sessionId)}`,
+    { method: 'DELETE' },
+    null,
+  )
+}
+
+export async function connectAdminLms(payload: {
+  provider: string
+  endpoint_url: string
+  connected: boolean
+}): Promise<LMSConfigOut | null> {
+  return safeRequest<LMSConfigOut | null>(
+    '/api/admin/lms/connect',
+    { method: 'POST', body: JSON.stringify(payload) },
+    null,
+  )
+}
+
+export async function fetchConsent(studentId = getActiveStudentId()): Promise<ConsentOut | null> {
+  return safeRequest<ConsentOut | null>(
+    `/api/consent/${encodeURIComponent(studentId)}`,
+    { method: 'GET' },
+    null,
+  )
+}
+
+export async function saveConsent(payload: {
+  student_id: string
+  compass_playback_checks?: boolean
+  anonymous_class_map?: boolean
+  optional_camera_cues?: boolean
+  remember_lesson_position?: boolean
+  keep_practice_answers?: boolean
+  retention_days?: number
+}): Promise<ConsentOut | null> {
+  return safeRequest<ConsentOut | null>(
+    '/api/consent',
+    { method: 'POST', body: JSON.stringify(payload) },
+    null,
+  )
+}
+
+export async function deleteAllStudentData(
+  studentId = getActiveStudentId(),
+): Promise<DeleteAllResponse | null> {
+  return safeRequest<DeleteAllResponse | null>(
+    `/api/privacy/delete-all/${encodeURIComponent(studentId)}`,
+    { method: 'DELETE' },
+    null,
+  )
+}
+
+export async function ingestWindow(
+  payload: IngestWindowRequest,
+): Promise<IngestWindowResponse | null> {
+  return safeRequest<IngestWindowResponse | null>(
+    '/api/ingest/window',
+    { method: 'POST', body: JSON.stringify(payload) },
+    null,
+  )
+}
+
+export async function fetchEngagement(
+  studentId = getActiveStudentId(),
+  lectureId = 'lec-cs204-12',
 ): Promise<EngagementOverviewResponse | null> {
-  return safeRequest<EngagementOverviewResponse>(`/api/engagement/${encodeURIComponent(studentId)}`)
+  return safeRequest<EngagementOverviewResponse | null>(
+    `/api/engagement/${encodeURIComponent(studentId)}?lecture_id=${encodeURIComponent(lectureId)}`,
+    { method: 'GET' },
+    null,
+  )
 }
 
-export function correctEngagement(
+export async function correctEngagement(
   studentId: string,
-  payload: EngagementCorrectionRequest,
-): Promise<EngagementCorrectionResponse | null> {
-  return safeRequest<EngagementCorrectionResponse>(`/api/engagement/${encodeURIComponent(studentId)}/correct`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
+  payload: {
+    corrected_state?: CompassState
+    share_record?: boolean
+    lecture_id?: string
+  },
+): Promise<{ student_id: string; compass_state: CompassState; shared_record: boolean } | null> {
+  return safeRequest(
+    `/api/engagement/${encodeURIComponent(studentId)}/correct`,
+    { method: 'POST', body: JSON.stringify(payload) },
+    null,
+  )
 }
 
-export function fetchLectures(): Promise<LectureOut[] | null> {
-  return safeRequest<LectureOut[]>('/api/lectures')
+export async function fetchLectures(): Promise<LectureOut[] | null> {
+  return safeRequest<LectureOut[] | null>('/api/lectures', { method: 'GET' }, null)
 }
 
-export function createLecture(payload: LectureCreateRequest): Promise<LectureOut | null> {
-  return safeRequest<LectureOut>('/api/lectures', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
+export async function joinLecture(joinCode: string): Promise<JoinLectureResponse | null> {
+  return safeRequest<JoinLectureResponse | null>(
+    '/api/lectures/join',
+    { method: 'POST', body: JSON.stringify({ join_code: joinCode }) },
+    null,
+  )
 }
 
-export function fetchClassDashboard(lectureId: string = 'lec-cs204-12'): Promise<ClassDashboardResponse | null> {
-  return safeRequest<ClassDashboardResponse>(`/api/dashboard/class/${encodeURIComponent(lectureId)}`)
+export async function fetchClassDashboard(
+  lectureId = 'lec-cs204-12',
+): Promise<ClassDashboardResponse | null> {
+  return safeRequest<ClassDashboardResponse | null>(
+    `/api/dashboard/class/${encodeURIComponent(lectureId)}`,
+    { method: 'GET' },
+    null,
+  )
 }
 
-export function broadcastPoll(payload: PollBroadcastRequest): Promise<PollOut | null> {
-  return safeRequest<PollOut>('/api/polls/broadcast', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
+export async function broadcastPoll(payload: {
+  lecture_id: string
+  question: string
+  options: string[]
+  duration_seconds?: number
+}): Promise<PollOut | null> {
+  return safeRequest<PollOut | null>(
+    '/api/polls/broadcast',
+    { method: 'POST', body: JSON.stringify(payload) },
+    null,
+  )
 }
 
-export function fetchActivePoll(lectureId: string = 'lec-cs204-12'): Promise<PollOut | null> {
-  return safeRequest<PollOut>(`/api/polls/active?lecture_id=${encodeURIComponent(lectureId)}`)
+export async function fetchActivePoll(lectureId = 'lec-cs204-12'): Promise<PollOut | null> {
+  return safeRequest<PollOut | null>(
+    `/api/polls/active?lecture_id=${encodeURIComponent(lectureId)}`,
+    { method: 'GET' },
+    null,
+  )
 }
 
-export function respondToPoll(pollId: string, payload: PollRespondRequest): Promise<PollRespondResponse | null> {
-  return safeRequest<PollRespondResponse>(`/api/polls/${encodeURIComponent(pollId)}/respond`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
+export async function respondToPoll(
+  pollId: string,
+  payload: { student_id: string; choice: string; confidence?: number },
+): Promise<{ recorded: boolean } | null> {
+  return safeRequest(
+    `/api/polls/${encodeURIComponent(pollId)}/respond`,
+    { method: 'POST', body: JSON.stringify(payload) },
+    null,
+  )
 }
 
 export function getReportExportUrl(lectureId: string, format: 'csv' | 'pdf'): string {
   return `${API_BASE_URL}/api/reports/${encodeURIComponent(lectureId)}/export?format=${format}`
 }
 
-export interface LectureStreamHandlers {
-  onConnected?: (lectureId: string) => void
-  onPollBroadcast?: (poll: PollOut) => void
-  onWindowIngested?: (event: { lecture_id: string; chapter_index: number; mode: ClassroomMode; i_am_lost: boolean }) => void
-  onError?: () => void
+export async function downloadLectureReport(
+  lectureId: string,
+  format: 'csv' | 'pdf',
+): Promise<Blob | null> {
+  const url = getReportExportUrl(lectureId, format)
+  const token = getAccessToken()
+  let res: Response
+  try {
+    res = await fetch(url, {
+      method: 'GET',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      signal: AbortSignal.timeout(6000),
+    })
+  } catch {
+    return null
+  }
+  if (!res.ok) {
+    const detail = await parseErrorDetail(res)
+    const err = new ApiHttpError(res.status, detail)
+    lastApiError = err
+    if (res.status >= 400 && res.status < 500) {
+      throw err
+    }
+    return null
+  }
+  return await res.blob()
 }
 
-/**
- * Subscribe to native FastAPI SSE stream directly at SSE_BASE_URL,
- * with automatic reconnect and lightweight polling fallback.
- */
-export function subscribeToLectureStream(lectureId: string, handlers: LectureStreamHandlers): () => void {
+export function subscribeToLectureStream(
+  lectureId: string,
+  handlers: {
+    onPoll?: (poll: PollOut) => void
+    onPollBroadcast?: (poll: PollOut) => void
+    onWindowUpdate?: (payload: { lecture_id: string; chapter_index: number; i_am_lost?: boolean }) => void
+    onWindowIngested?: (payload: { lecture_id: string; chapter_index: number; i_am_lost?: boolean }) => void
+    onConnected?: () => void
+  },
+): () => void {
+  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    return () => {}
+  }
+
+  const token = getAccessToken()
+  if (!token) {
+    return () => {}
+  }
+
   let closed = false
-  let source: EventSource | null = null
-  let reconnectTimer: number | null = null
-  let pollTimer: number | null = null
-  let retryMs = 1500
+  const streamUrl = `${SSE_BASE_URL}/api/stream/lecture/${encodeURIComponent(lectureId)}?token=${encodeURIComponent(token)}`
+  const source = new EventSource(streamUrl)
 
-  function stopPolling() {
-    if (pollTimer !== null) {
-      window.clearInterval(pollTimer)
-      pollTimer = null
-    }
-  }
+  source.addEventListener('connected', () => {
+    handlers.onConnected?.()
+  })
 
-  function startPollingFallback() {
-    if (pollTimer !== null || closed) return
-    pollTimer = window.setInterval(async () => {
-      if (closed) return
-      const poll = await fetchActivePoll(lectureId)
-      if (poll && !closed) handlers.onPollBroadcast?.(poll)
-    }, 5000)
-  }
-
-  function connect() {
+  source.addEventListener('poll_broadcast', (event) => {
     if (closed) return
-    if (typeof EventSource === 'undefined') {
-      startPollingFallback()
-      return
+    try {
+      const parsed = JSON.parse((event as MessageEvent<string>).data) as PollOut
+      handlers.onPoll?.(parsed)
+      handlers.onPollBroadcast?.(parsed)
+    } catch {
+      // Ignore malformed SSE payload
     }
+  })
 
-    source = new EventSource(`${SSE_BASE_URL}/api/stream/lecture/${encodeURIComponent(lectureId)}`)
-
-    source.addEventListener('connected', () => {
-      retryMs = 1500
-      stopPolling()
-      handlers.onConnected?.(lectureId)
-    })
-
-    source.addEventListener('poll_broadcast', event => {
-      try {
-        const parsed = JSON.parse((event as MessageEvent<string>).data) as PollOut
-        handlers.onPollBroadcast?.(parsed)
-      } catch {
-        /* ignore malformed frame */
+  source.addEventListener('window_update', (event) => {
+    if (closed) return
+    try {
+      const parsed = JSON.parse((event as MessageEvent<string>).data) as {
+        lecture_id: string
+        chapter_index: number
+        i_am_lost?: boolean
       }
-    })
-
-    source.addEventListener('window_ingested', event => {
-      try {
-        const parsed = JSON.parse((event as MessageEvent<string>).data) as {
-          lecture_id: string
-          chapter_index: number
-          mode: ClassroomMode
-          i_am_lost: boolean
-        }
-        handlers.onWindowIngested?.(parsed)
-      } catch {
-        /* ignore malformed frame */
-      }
-    })
-
-    source.onerror = () => {
-      source?.close()
-      source = null
-      handlers.onError?.()
-      startPollingFallback()
-      if (!closed) {
-        reconnectTimer = window.setTimeout(() => {
-          retryMs = Math.min(retryMs * 2, 15000)
-          connect()
-        }, retryMs)
-      }
+      handlers.onWindowUpdate?.(parsed)
+      handlers.onWindowIngested?.(parsed)
+    } catch {
+      // Ignore malformed SSE payload
     }
-  }
-
-  connect()
+  })
 
   return () => {
     closed = true
-    source?.close()
-    stopPolling()
-    if (reconnectTimer !== null) window.clearTimeout(reconnectTimer)
+    source.close()
   }
 }

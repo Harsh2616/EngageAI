@@ -4,9 +4,9 @@ import { motion } from 'motion/react'
 import { button, chapters, clock, dark, Dialog, mono, PageHeading, panel, soft, spring, Toggle } from './studio-ui'
 import {
   broadcastPoll,
+  downloadLectureReport,
   fetchClassDashboard,
   fetchLectures,
-  getReportExportUrl,
   subscribeToLectureStream,
   type ClassDashboardResponse,
   type LectureOut,
@@ -320,7 +320,7 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
   const refreshDashboard = useCallback((lectureId: string) => {
     void fetchClassDashboard(lectureId).then(res => {
       if (res) setDashboard(res)
-    })
+    }).catch(() => null)
   }, [])
 
   useEffect(() => {
@@ -329,7 +329,7 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
       if (ignore) return
       if (lectureRows?.length) setLectures(lectureRows)
       if (dash) setDashboard(dash)
-    })
+    }).catch(() => null)
     const unsubscribe = subscribeToLectureStream('lec-cs204-12', {
       onWindowIngested: () => refreshDashboard('lec-cs204-12'),
       onPollBroadcast: () => refreshDashboard('lec-cs204-12'),
@@ -389,17 +389,15 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
 
   async function handleExportReport(format: 'PDF' | 'CSV', session: SessionSummary) {
     const lectureId = session.id === 'current' ? activeLectureId : session.id
-    const url = getReportExportUrl(lectureId, format.toLowerCase() as 'csv' | 'pdf')
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(4000) })
-      if (res.ok) {
-        const blob = await res.blob()
+      const blob = await downloadLectureReport(lectureId, format.toLowerCase() as 'csv' | 'pdf')
+      if (blob) {
         download(blob, `engageai-${lectureId}-summary.${format.toLowerCase()}`)
         setNotice(`${format} class summary downloaded (${session.title}).`)
         return
       }
     } catch {
-      /* fall back to client-side aggregate export when offline */
+      /* fall back to client-side aggregate export when offline or unauthenticated */
     }
     exportClass(format)
     setNotice(`${format} class summary downloaded (${session.title}).`)
@@ -438,7 +436,7 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
         send()
         setNotice(`20s check broadcast to Classroom: “${question}”`)
         setDialog(null)
-        void broadcastPoll({ lecture_id: activeLectureId, question, options, duration_seconds: 20 })
+        void broadcastPoll({ lecture_id: activeLectureId, question, options, duration_seconds: 20 }).catch(() => null)
       }} />
     </Dialog>}
     {dialog?.kind === 'preview' && <Dialog title={`${dialog.format} Report Preview`} close={() => setDialog(null)}>

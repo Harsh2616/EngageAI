@@ -30,11 +30,11 @@ export default function PrivacyStudio({ role, preferences, change, clear }: { ro
       if (ignore || !remote) return
       setCameraCues(remote.optional_camera_cues)
       change({
-        remember: remote.compass_playback_checks,
-        answers: remote.anonymous_class_map,
+        remember: remote.remember_lesson_position,
+        answers: remote.keep_practice_answers,
         days: Math.min(30, Math.max(1, remote.retention_days)),
       })
-    })
+    }).catch(() => null)
     return () => { ignore = true }
     // Hydrate once on mount from backend consent store if available
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -45,11 +45,11 @@ export default function PrivacyStudio({ role, preferences, change, clear }: { ro
     change(next)
     void saveConsent({
       student_id: getActiveStudentId(),
-      compass_playback_checks: next.remember,
-      anonymous_class_map: next.answers,
+      remember_lesson_position: next.remember,
+      keep_practice_answers: next.answers,
       optional_camera_cues: cameraCues,
       retention_days: next.days,
-    })
+    }).catch(() => null)
   }
   return <>
     <PageHeading index="05 / Privacy & Admin" title="Your learning stays yours." subtitle="Choose what this tab holds onto. Everything else stays off." action={<span className="inline-flex items-center gap-2 rounded-full border border-[#d7e5db] bg-[#edf4ee] px-3 py-2 text-sm font-medium text-sage"><ShieldCheck size={17}/> Private by design</span>} />
@@ -94,7 +94,7 @@ export default function PrivacyStudio({ role, preferences, change, clear }: { ro
     </div>
     {deleting && <Dialog title="Delete all data in this tab?" close={() => setDeleting(false)}>
       <p className="leading-relaxed text-muted">This removes your Companion session, saved lesson position, practice answers, and preferences. The public sample lesson and sample class summary will still be available.</p>
-      <div className="mt-5 flex flex-wrap gap-2"><button type="button" className={soft} onClick={() => setDeleting(false)}>Cancel</button><button type="button" className={clay} onClick={() => { void deleteAllStudentData(getActiveStudentId()); setCameraCues(false); clear(); setDeleting(false); setNotice('All data in this tab was cleared.') }}><Trash2 size={16}/> Delete all data</button></div>
+      <div className="mt-5 flex flex-wrap gap-2"><button type="button" className={soft} onClick={() => setDeleting(false)}>Cancel</button><button type="button" className={clay} onClick={() => { void deleteAllStudentData(getActiveStudentId()).catch(() => null); setCameraCues(false); clear(); setDeleting(false); setNotice('All data in this tab was cleared.') }}><Trash2 size={16}/> Delete all data</button></div>
     </Dialog>}
   </>
 }
