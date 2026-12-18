@@ -40,24 +40,6 @@ const confidenceLevels = [
   { level: 4, label: '4 · Very sure' },
 ] as const
 
-const helpCards = [
-  {
-    id: '60s Recap',
-    title: '60s Recap',
-    body: 'Conditioning shrinks your sample space: keep only outcomes where the given clue happened, then count the match.',
-  },
-  {
-    id: 'Worked Example',
-    title: 'Worked Example',
-    body: '5 green marbles (2 striped, 3 solid). Once you know it is green, P(striped | green) = 2 / 5.',
-  },
-  {
-    id: 'Quick Hint',
-    title: 'Quick Hint',
-    body: 'Ask one question first: what belongs in the new denominator after the clue?',
-  },
-] as const
-
 function scoreTeachBackText(text: string): number {
   const words = text.trim().split(/\s+/).filter(Boolean)
   if (words.length >= 16) return 0.92
@@ -108,6 +90,7 @@ export default function SidecarStudio() {
   const currentConcept = chapterTitles[safeIndex] ?? 'Conditional probability'
   const lostCountHere = lostByChapter[safeIndex] ?? 0
 
+  // Subscribe once per lectureId so concept navigation never drops the live SSE stream
   useEffect(() => {
     let ignore = false
     void fetchLectureDetails(lectureId).then(res => {
@@ -115,9 +98,6 @@ export default function SidecarStudio() {
     }).catch(() => null)
     void fetchActivePoll(lectureId).then(poll => {
       if (!ignore && poll) setActivePoll(poll)
-    }).catch(() => null)
-    void fetchPeerHints(lectureId, safeIndex).then(res => {
-      if (!ignore && res) setPeerHintsData(res)
     }).catch(() => null)
 
     const unsubscribe = subscribeToLectureStream(lectureId, {
@@ -132,6 +112,14 @@ export default function SidecarStudio() {
       ignore = true
       unsubscribe()
     }
+  }, [lectureId])
+
+  useEffect(() => {
+    let ignore = false
+    void fetchPeerHints(lectureId, safeIndex).then(res => {
+      if (!ignore && res) setPeerHintsData(res)
+    }).catch(() => null)
+    return () => { ignore = true }
   }, [lectureId, safeIndex])
 
   useEffect(() => {
@@ -169,6 +157,21 @@ export default function SidecarStudio() {
   function handleClearLostHere() {
     setLostByChapter(prev => ({ ...prev, [safeIndex]: 0 }))
     setLostAck('')
+    void ingestWindow({
+      student_id: getActiveStudentId(),
+      lecture_id: lectureId,
+      chapter_index: safeIndex,
+      concept_id: currentConcept,
+      mode: 'Live Class',
+      visual_score: null,
+      playback_score: 0.84,
+      interaction_score: 0.86,
+      camera_active: false,
+      occluded_flag: false,
+      i_am_lost: false,
+      confidence_tap: confidenceTap,
+      recovered: true,
+    }).catch(() => null)
   }
 
   function handlePollSubmit(choice: string) {
@@ -295,10 +298,16 @@ export default function SidecarStudio() {
     }
   }
 
-  const question = activePoll?.question ?? 'You know the marble is green. Which group goes in the denominator?'
+  const question = activePoll?.question ?? (
+    lectureId === 'lec-cs204-12'
+      ? 'You know the marble is green. Which group goes in the denominator?'
+      : `Quick check on "${currentConcept}": Which step comes first when isolating the active rule?`
+  )
   const options = activePoll?.options?.length
     ? activePoll.options
-    : ['Only the green marbles', 'All the marbles in the bag']
+    : lectureId === 'lec-cs204-12'
+      ? ['Only the green marbles', 'All the marbles in the bag']
+      : ['Restrict to the active condition/base case first', 'Apply the formula across all unfiltered inputs']
 
   const sidecarBody = (
     <div className="mx-auto w-full max-w-[420px] space-y-3.5">

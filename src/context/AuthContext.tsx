@@ -1,10 +1,12 @@
-import { createContext, useCallback, useContext, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import type { Role } from '../studio-ui'
 import {
   ApiHttpError,
   clearAuthSession,
+  fetchHealth,
   getStoredAuthUser,
   loginWithConsent,
+  logoutSession,
   setActiveStudentId,
   setStoredAuthUser,
   type LoginResponse,
@@ -44,6 +46,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [demoEnabled, setDemoEnabled] = useState(true)
   const [demoBannerError, setDemoBannerError] = useState('')
   const [switchingRole, setSwitchingRole] = useState<Role | null>(null)
+
+  useEffect(() => {
+    let ignore = false
+    void fetchHealth().then(health => {
+      if (!ignore && health && typeof health.demo_mode === 'boolean') {
+        setDemoEnabled(health.demo_mode)
+      }
+    }).catch(() => null)
+    return () => { ignore = true }
+  }, [])
 
   const applyAuthResponse = useCallback((res: LoginResponse, isDemo = false) => {
     const stored: StoredAuthUser = {
@@ -108,6 +120,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [applyAuthResponse, setOfflineFallbackUser])
 
   const signOut = useCallback(() => {
+    void logoutSession().catch(() => null).finally(() => {
+      clearAuthSession()
+    })
     clearAuthSession()
     setUser(null)
     setDemoBannerError('')

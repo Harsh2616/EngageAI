@@ -66,19 +66,26 @@ function Camera({
   change: (next: boolean) => void
   onVisionUpdate?: (visualScore: number | null, occluded: boolean) => void
 }) {
-  const video = useRef<HTMLVideoElement>(null)
+  const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null)
   const [stream, setStream] = useState<MediaStream | null>(null)
   const [camError, setCamError] = useState('')
 
   const vision = useOnDeviceVision({
     enabled: on && stream !== null,
     stream,
-    videoElement: video.current,
+    videoElement: videoEl,
   })
 
   useEffect(() => {
     onVisionUpdate?.(vision.visualScore, vision.occludedFlag)
   }, [vision.visualScore, vision.occludedFlag, onVisionUpdate])
+
+  useEffect(() => {
+    if (videoEl) {
+      videoEl.srcObject = stream
+      if (stream) void videoEl.play().catch(() => null)
+    }
+  }, [videoEl, stream])
 
   useEffect(() => {
     if (!on) {
@@ -111,10 +118,6 @@ function Camera({
           return
         }
         setStream(media)
-        if (video.current) {
-          video.current.srcObject = media
-          await video.current.play().catch(() => null)
-        }
       } catch {
         if (!stopped) setCamError('Camera permission denied or unavailable.')
       }
@@ -146,7 +149,7 @@ function Camera({
 
   return on ? <div className="absolute top-2 right-2 z-10 w-[min(42%,10rem)] rounded-xl border border-[#758779] bg-ink p-1.5 shadow-xl sm:top-4 sm:right-4">
     <div className={`relative aspect-[4/3] overflow-hidden rounded-md bg-[#29342e] ${visible ? 'block' : 'hidden sm:block'}`}>
-      <video ref={video} muted playsInline className={`h-full w-full -scale-x-100 object-cover ${visible ? 'opacity-100' : 'opacity-0'}`} />
+      <video ref={setVideoEl} muted playsInline className={`h-full w-full -scale-x-100 object-cover ${visible ? 'opacity-100' : 'opacity-0'}`} />
       {!visible && <VideoOff size={22} className="absolute top-1/2 left-1/2 -translate-1/2 text-[#c4d4ca]" />}
     </div>
     <p role="status" className="p-1 text-xs leading-snug text-[#e3eee6]">{status}</p>
@@ -226,14 +229,14 @@ function CheckRail({
     </div>
     {tab === 0 ? <section role="tabpanel" id="class-pane-0" aria-labelledby="class-tab-0">
       {broadcast > seen && <div className="mt-4 rounded-xl bg-[#eaf2ed] p-3 text-sm text-sage"><p className="font-semibold">Class check from Teacher Studio</p><p>{activePoll ? activePoll.question : 'This sample check is ready below.'}</p><button type="button" className="min-h-11 underline underline-offset-2" onClick={() => setSeen(broadcast)}>Got it</button></div>}
-      <div className="mt-5 flex items-center gap-2 text-sage"><Clock3 size={16}/><span className={mono}>A quick pause</span></div>
-      <h2 className="mt-2 text-lg font-semibold leading-snug tracking-[-0.025em]">You know the marble is green. Which group do you count?</h2>
-      <fieldset className="mt-3 grid gap-1.5"><legend className="sr-only">Choose an answer</legend>{choices.map((choice, i) => <label key={choice} className={`flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-sm ${answers.choice === i ? 'border-sage bg-[#edf4ef] text-sage' : 'border-line hover:bg-[#f4f6f3]'}`}><input name="marble-choice" type="radio" checked={answers.choice === i} className="size-4 accent-sage" onChange={() => setAnswers({ ...answers, choice: i, checked: false })}/>{choice}</label>)}</fieldset>
+      <div className="mt-5 flex items-center gap-2 text-sage"><Clock3 size={16}/><span className={mono}>{activePoll ? 'Live class check' : 'A quick pause'}</span></div>
+      <h2 className="mt-2 text-lg font-semibold leading-snug tracking-[-0.025em]">{activePoll ? activePoll.question : 'You know the marble is green. Which group do you count?'}</h2>
+      <fieldset className="mt-3 grid gap-1.5"><legend className="sr-only">Choose an answer</legend>{(activePoll?.options?.length ? activePoll.options : choices).map((choice, i) => <label key={choice} className={`flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-sm ${answers.choice === i ? 'border-sage bg-[#edf4ef] text-sage' : 'border-line hover:bg-[#f4f6f3]'}`}><input name="marble-choice" type="radio" checked={answers.choice === i} className="size-4 accent-sage" onChange={() => setAnswers({ ...answers, choice: i, checked: false })}/>{choice}</label>)}</fieldset>
       <fieldset className="mt-4"><legend className="text-sm font-semibold">How sure are you?</legend><div className="mt-2 grid grid-cols-4 gap-1.5">
         {[1, 2, 3, 4].map(n => <button key={n} type="button" className={`${button} px-1 font-mono ${answers.confidence !== null && n <= answers.confidence ? 'bg-sage text-white' : 'bg-[#edf1ed] text-sage hover:bg-[#e0eae1]'}`} aria-label={`Confidence ${n} of 4`} aria-pressed={answers.confidence === n} onClick={() => setAnswers({ ...answers, confidence: n })}>{n}</button>)}
       </div><div className="mt-1.5 flex justify-between text-sm text-muted"><span>Guessing</span><span>Very sure</span></div></fieldset>
-      <button type="button" disabled={answers.choice === null} onClick={() => { setAnswers({ ...answers, checked: true }); if (answers.choice !== null) { onRecordAttempt(answers.confidence, Date.now() - checkShownAtRef.current); onRespondPoll(choices[answers.choice] ?? choices[0], answers.confidence ?? 3) } }} className={`${dark} mt-3 w-full disabled:opacity-50`}>Check my answer <ArrowRight size={16}/></button>
-      {answers.checked && <p role="status" className="mt-3 text-sm text-sage">{answers.choice === 1 ? 'That’s it. The clue narrows the group to green marbles.' : 'Try counting only the green marbles. The clue rules out the other colors.'}</p>}
+      <button type="button" disabled={answers.choice === null} onClick={() => { setAnswers({ ...answers, checked: true }); if (answers.choice !== null) { const activeOptions = activePoll?.options?.length ? activePoll.options : choices; onRecordAttempt(answers.confidence, Date.now() - checkShownAtRef.current); onRespondPoll(activeOptions[answers.choice] ?? activeOptions[0], answers.confidence ?? 3) } }} className={`${dark} mt-3 w-full disabled:opacity-50`}>Check my answer <ArrowRight size={16}/></button>
+      {answers.checked && <p role="status" className="mt-3 text-sm text-sage">{activePoll ? 'Response saved privately and synced to class aggregate counts.' : answers.choice === 1 ? 'That’s it. The clue narrows the group to green marbles.' : 'Try counting only the green marbles. The clue rules out the other colors.'}</p>}
       <form onSubmit={event => { void handleTeachBackSubmit(event) }} className="mt-5 border-t border-line pt-4">
         <label htmlFor="teach-back" className="text-sm font-semibold">Teach it back</label>
         <textarea id="teach-back" rows={2} maxLength={400} value={answers.teach} onChange={event => { setAnswers({ ...answers, teach: event.target.value }); setFollow(''); setTeachMeta(null) }} placeholder="In your own words, what changed?" className="mt-2 block w-full resize-y rounded-xl border border-line p-3 text-sm placeholder:text-muted" />
@@ -297,7 +300,7 @@ function SmartHelpNudge({
   onAnswerRecovery: (choiceIndex: number, ok: boolean) => void
   helpLang: HelpLang
   peerHints: PeerHintListResponse | null
-  onSubmitPeerHint: (text: string) => Promise<void>
+  onSubmitPeerHint: (text: string) => Promise<boolean>
   centered?: boolean
 }) {
   const isSnoozed = now < snoozed
@@ -412,9 +415,13 @@ function SmartHelpNudge({
                     onSubmit={async e => {
                       e.preventDefault()
                       if (!tipInput.trim()) return
-                      await onSubmitPeerHint(tipInput.trim())
-                      setTipInput('')
-                      setTipMsg('Submitted')
+                      const ok = await onSubmitPeerHint(tipInput.trim())
+                      if (ok) {
+                        setTipInput('')
+                        setTipMsg('Anonymous tip shared.')
+                      } else {
+                        setTipMsg('Complete a check with confidence >= 3 before sharing.')
+                      }
                     }}
                     className="flex flex-wrap gap-1.5 pt-1"
                   >
@@ -443,7 +450,7 @@ function SmartHelpNudge({
   )
 }
 
-function ClassMapCard({ synthetic }: { synthetic: boolean }) {
+function ClassMapCard({ synthetic, participants = 38 }: { synthetic: boolean; participants?: number }) {
   const tiles = [
     { value: '76%', label: 'On Track', tone: 'bg-[#eaf2ed] text-sage' },
     { value: '16%', label: 'Drifting', tone: 'bg-[#fdf2e2] text-[#825100]' },
@@ -453,7 +460,7 @@ function ClassMapCard({ synthetic }: { synthetic: boolean }) {
     <section className={`${panel} space-y-3 p-5`}>
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-base font-semibold tracking-[-0.02em] text-ink">5+ Class Map</h2>
-        <span className="text-xs font-semibold tabular-nums text-sage">38 opted in</span>
+        <span className="text-xs font-semibold tabular-nums text-sage">{participants} enrolled</span>
       </div>
       <div className="grid grid-cols-3 gap-2 text-center">
         {tiles.map(tile => (
@@ -529,6 +536,7 @@ export default function Classroom({
   const [livePollPush, setLivePollPush] = useState(0)
   const [peerHints, setPeerHints] = useState<PeerHintListResponse | null>(null)
   const [visionOccluded, setVisionOccluded] = useState(false)
+  const [visionScore, setVisionScore] = useState<number | null>(null)
   const htmlVideoRef = useRef<HTMLVideoElement>(null)
 
   const [time, setTime] = useState(retainedTime ?? 872)
@@ -545,7 +553,19 @@ export default function Classroom({
   const [revision, setRevision] = useState(0)
   const [answers, setAnswers] = useState(retainedAnswers)
 
-  const chapter = chapterAt(time), current = chapters[chapter]
+  const lessonChapters = lectureMeta?.chapters?.length
+    ? lectureMeta.chapters.map((title, idx) => ({
+        at: chapters[idx]?.at ?? idx * 300,
+        short: title.length > 20 ? `${title.slice(0, 18)}…` : title,
+        title,
+        lost: chapters[idx]?.lost ?? 0,
+        en: chapters[idx]?.en ?? `${title}: review the active condition before counting outcomes.`,
+        kn: chapters[idx]?.kn ?? title,
+        hi: chapters[idx]?.hi ?? title,
+      }))
+    : chapters
+
+  const chapter = chapterAt(time), current = lessonChapters[chapter] ?? lessonChapters[0]
   const left = Math.max(0, Math.ceil((breakUntil - now) / 1000))
   const liveSecondsLeft = livePollAnswer ? 0 : 14
   const liveQuestion = activePoll?.question ?? 'You know the marble is green. Which group do you count?'
@@ -565,6 +585,7 @@ export default function Classroom({
     isPlaying: playing && mode === 'Recorded',
     cameraActive: camActive,
     occludedFlag: (mode === 'Live Class' && covered) || (mode === 'Recorded' && camera && visionOccluded),
+    visualScore: visionScore,
   })
 
   const activeHelpLang: HelpLang = lang === 'off' ? 'en' : lang
@@ -578,7 +599,7 @@ export default function Classroom({
     return () => { ignore = true }
   }, [lectureId, chapter])
 
-  async function handleSubmitPeerHint(hintText: string) {
+  async function handleSubmitPeerHint(hintText: string): Promise<boolean> {
     try {
       const created = await submitPeerHint(lectureId, {
         chapter_index: chapter,
@@ -587,9 +608,11 @@ export default function Classroom({
       })
       if (created) {
         setPeerHints(prev => prev ? { ...prev, hints: [created, ...prev.hints] } : prev)
+        return true
       }
+      return false
     } catch {
-      // Student needs confidence >= 3 on a check before submitting peer hint
+      return false
     }
   }
 
@@ -832,7 +855,7 @@ export default function Classroom({
               <Camera
                 on={camera}
                 change={setCamera}
-                onVisionUpdate={(_score, occ) => setVisionOccluded(occ)}
+                onVisionUpdate={(score, occ) => { setVisionScore(score); setVisionOccluded(occ) }}
               />
               {lang !== 'off' && <p aria-live="polite" lang={lang} className={`absolute right-3 bottom-2 left-3 mx-auto w-fit max-w-[calc(100%_-_1.5rem)] rounded-lg bg-[#191c1e] px-2.5 py-1.5 text-center text-sm font-medium leading-snug text-white sm:bottom-4 sm:px-4 sm:py-2 ${lang === 'kn' ? 'font-kannada' : lang === 'hi' ? 'font-hindi' : ''}`}>{current[lang]}</p>}
             </div>
@@ -894,7 +917,7 @@ export default function Classroom({
             onSubmitPeerHint={handleSubmitPeerHint}
           />
           <section aria-label="Lecture chapters" className={`${panel} flex flex-wrap gap-1 p-2`}>
-            {chapters.map((c, i) => <button type="button" key={c.at} aria-pressed={i === chapter} className={`${button} grow justify-start gap-1.5 px-2 ${i === chapter ? 'bg-[#eaf2ed] text-sage' : 'text-muted hover:bg-[#f1f4f0]'}`} onClick={() => seek(c.at)}><span className="font-mono text-xs tabular-nums">{clock(c.at)}</span>{c.short}</button>)}
+            {lessonChapters.map((c, i) => <button type="button" key={`${c.at}-${c.short}`} aria-pressed={i === chapter} className={`${button} grow justify-start gap-1.5 px-2 ${i === chapter ? 'bg-[#eaf2ed] text-sage' : 'text-muted hover:bg-[#f1f4f0]'}`} onClick={() => seek(c.at)}><span className="font-mono text-xs tabular-nums">{clock(c.at)}</span>{c.short}</button>)}
           </section>
         </div>
         <CheckRail
@@ -922,7 +945,7 @@ export default function Classroom({
                 <span className={`size-1.5 rounded-full ${synthetic ? 'bg-[#a9dfbb]' : 'bg-white'}`} />
                 {synthetic ? 'SYNTHETIC DEMO' : 'LIVE'}
               </span>
-              <span className="text-xs font-medium tabular-nums text-[#c4d5ca]">42 live</span>
+              <span className="text-xs font-medium tabular-nums text-[#c4d5ca]">{lectureMeta?.participant_count ?? 42} enrolled</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -950,8 +973,8 @@ export default function Classroom({
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
                 <p className={`${mono} text-[#bac9c0]`}>Instructor Stream</p>
-                <h2 className="mt-1 text-2xl font-semibold tracking-[-0.035em]">Conditional probability · Green marbles</h2>
-                <p className="mt-2 font-mono text-sm text-[#d9ecdf]">P(A | B) = P(A ∩ B) / P(B)</p>
+                <h2 className="mt-1 text-2xl font-semibold tracking-[-0.035em]">{lectureMeta?.title ?? 'Conditional probability · Green marbles'}</h2>
+                <p className="mt-2 font-mono text-sm text-[#d9ecdf]">{current.title}</p>
               </div>
               {pip && (
                 <div className={`w-44 rounded-xl border bg-ink p-2.5 ${covered ? 'border-[#d6a24e]' : 'border-sage'}`}>
@@ -1054,7 +1077,7 @@ export default function Classroom({
             </div>
           </section>
 
-          <ClassMapCard synthetic={synthetic} />
+          <ClassMapCard synthetic={synthetic} participants={lectureMeta?.participant_count} />
         </div>
       </div>
     )}
@@ -1128,7 +1151,7 @@ export default function Classroom({
             onSubmitPeerHint={handleSubmitPeerHint}
           />
 
-          <ClassMapCard synthetic={synthetic} />
+          <ClassMapCard synthetic={synthetic} participants={lectureMeta?.participant_count} />
         </div>
       </div>
     )}

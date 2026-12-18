@@ -85,11 +85,24 @@ export function setStoredAuthUser(user: StoredAuthUser | null): void {
 }
 
 export function clearAuthSession(): void {
+  const prevToken = getAccessToken()
   setAccessToken(null)
   setStoredAuthUser(null)
   if (typeof window !== 'undefined') {
     window.localStorage.removeItem(STUDENT_ID_KEY)
+    window.localStorage.removeItem('engageai_offline_windows')
+    try {
+      const keysToRemove: string[] = []
+      for (let i = 0; i < window.sessionStorage.length; i++) {
+        const key = window.sessionStorage.key(i)
+        if (key && key.startsWith('engageai_')) keysToRemove.push(key)
+      }
+      keysToRemove.forEach(k => window.sessionStorage.removeItem(k))
+    } catch {
+      // Ignore storage access restriction
+    }
   }
+  void prevToken
 }
 
 function buildHeaders(extra?: HeadersInit): HeadersInit {
@@ -161,6 +174,7 @@ export interface HealthComponent {
 
 export interface HealthResponse {
   status: string
+  demo_mode?: boolean
   components: HealthComponent[]
   active_sse_subscribers: number
   min_privacy_group_size: number
@@ -217,6 +231,20 @@ export interface LMSConfigOut {
   endpoint_url: string
   connected: boolean
   last_synced_at: string | null
+}
+
+export interface FairnessGroupOut {
+  title: string
+  value: number
+  total: string
+  windows: number
+}
+
+export interface AdminFairnessResponse {
+  camera_off_windows: number
+  camera_on_windows: number
+  zero_penalty_compliance_pct: number
+  groups: FairnessGroupOut[]
 }
 
 export interface ConsentOut {
@@ -430,6 +458,7 @@ export interface ClassDashboardResponse {
   do_next_recommendation: string
   lost_moment_map: ChapterLostSummary[]
   drop_forecast_pct: number[]
+  polls_count?: number
   recovered_pct?: number | null
   merged_struggle_clips?: RevisitClipOut[]
   support_list: SupportEntryOut[]
@@ -490,6 +519,10 @@ export async function loginWithConsent(payload: LoginConsentRequest): Promise<Lo
   return res
 }
 
+export async function logoutSession(): Promise<{ logged_out: boolean } | null> {
+  return safeRequest<{ logged_out: boolean } | null>('/api/auth/logout', { method: 'POST' }, null)
+}
+
 export async function fetchAdminSessions(): Promise<UserSessionOut[] | null> {
   return safeRequest<UserSessionOut[] | null>('/api/admin/sessions', { method: 'GET' }, null)
 }
@@ -502,6 +535,10 @@ export async function signOutAdminSession(sessionId: string): Promise<UserSessio
   )
 }
 
+export async function fetchAdminLms(): Promise<LMSConfigOut | null> {
+  return safeRequest<LMSConfigOut | null>('/api/admin/lms', { method: 'GET' }, null)
+}
+
 export async function connectAdminLms(payload: {
   provider: string
   endpoint_url: string
@@ -512,6 +549,10 @@ export async function connectAdminLms(payload: {
     { method: 'POST', body: JSON.stringify(payload) },
     null,
   )
+}
+
+export async function fetchAdminFairness(): Promise<AdminFairnessResponse | null> {
+  return safeRequest<AdminFairnessResponse | null>('/api/admin/fairness', { method: 'GET' }, null)
 }
 
 export async function fetchConsent(studentId = getActiveStudentId()): Promise<ConsentOut | null> {
@@ -751,6 +792,7 @@ export function subscribeToLectureStream(
   handlers: {
     onPoll?: (poll: PollOut) => void
     onPollBroadcast?: (poll: PollOut) => void
+    onPollResponse?: (payload: { lecture_id: string; poll_id: string }) => void
     onWindowUpdate?: (payload: { lecture_id: string; chapter_index: number; i_am_lost?: boolean }) => void
     onWindowIngested?: (payload: { lecture_id: string; chapter_index: number; i_am_lost?: boolean }) => void
     onConnected?: () => void
@@ -779,6 +821,19 @@ export function subscribeToLectureStream(
       const parsed = JSON.parse((event as MessageEvent<string>).data) as PollOut
       handlers.onPoll?.(parsed)
       handlers.onPollBroadcast?.(parsed)
+    } catch {
+      // Ignore malformed SSE payload
+    }
+  })
+
+  source.addEventListener('poll_response', (event) => {
+    if (closed) return
+    try {
+      const parsed = JSON.parse((event as MessageEvent<string>).data) as {
+        lecture_id: string
+        poll_id: string
+      }
+      handlers.onPollResponse?.(parsed)
     } catch {
       // Ignore malformed SSE payload
     }

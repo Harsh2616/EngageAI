@@ -54,10 +54,9 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
   onEnter: (role: Role) => void
   onHome: () => void
 }) {
-  const { applyAuthResponse, setOfflineFallbackUser } = useAuth()
+  const { user, demoEnabled, applyAuthResponse, setOfflineFallbackUser } = useAuth()
   const [mode, setMode] = useState<'signin' | 'signup'>('signin')
   const [userName, setUserName] = useState('')
-  const [signupRole, setSignupRole] = useState<Role>('Student')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [authError, setAuthError] = useState('')
@@ -98,7 +97,7 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
 
   function handleConsentToggle(index: number, checked: boolean) {
     onTogglePref(index, checked)
-    if (!getAccessToken()) return
+    if (!getAccessToken() || user?.role !== 'Student') return
     const next: ConsentPrefs = [
       index === 0 ? checked : prefs[0],
       index === 1 ? checked : prefs[1],
@@ -147,13 +146,19 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
 
           <div className="space-y-3">
             <h2 className={`${mono} text-muted`}>1-click demo roles</h2>
+            {!demoEnabled && (
+              <p className="rounded-xl border border-line bg-white px-3.5 py-2.5 text-xs text-muted">
+                1-click evaluator logins are disabled (`DEMO_MODE=false`). Use your university credentials on the right.
+              </p>
+            )}
             <div className="grid gap-3">
               {demoRoles.map(({ role, title, body, icon: Icon, badgeClass, actionClass }) => (
                 <button
                   key={title}
                   type="button"
+                  disabled={!demoEnabled || submitting}
                   onClick={() => { void handleDemoRole(role) }}
-                  className={`${panel} flex min-h-11 w-full items-center justify-between gap-4 p-4 text-left transition-colors hover:bg-[#f3f5f2]`}
+                  className={`${panel} flex min-h-11 w-full items-center justify-between gap-4 p-4 text-left transition-colors hover:bg-[#f3f5f2] disabled:opacity-50`}
                 >
                   <span className="flex min-w-0 items-center gap-3.5">
                     <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${badgeClass}`}>
@@ -189,7 +194,7 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
                     email: targetEmail,
                     password,
                     user_name: userName.trim() || 'Student User',
-                    role: signupRole,
+                    role: 'Student',
                     compass_playback_checks: prefs[0],
                     anonymous_class_map: prefs[1],
                     optional_camera_cues: prefs[2],
@@ -206,8 +211,7 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
                 applyAuthResponse(res, false)
                 onEnter(res.role)
               } else {
-                setOfflineFallbackUser(mode === 'signup' ? signupRole : 'Student')
-                onEnter(mode === 'signup' ? signupRole : 'Student')
+                setAuthError('Unable to reach EngageAI auth service. Start the backend or use a 1-click Demo Role for offline preview.')
               }
             } catch (err) {
               if (err instanceof ApiHttpError) {
@@ -255,7 +259,7 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
           )}
 
           {mode === 'signup' && (
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-2">
               <label className="block text-sm font-medium text-ink">
                 Full Name
                 <input
@@ -268,18 +272,9 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
                   className={field}
                 />
               </label>
-              <label className="block text-sm font-medium text-ink">
-                Role
-                <select
-                  value={signupRole}
-                  onChange={event => setSignupRole(event.target.value as Role)}
-                  className={field}
-                >
-                  <option value="Student">Student</option>
-                  <option value="Teacher">Teacher</option>
-                  <option value="Admin">Admin</option>
-                </select>
-              </label>
+              <p className="text-xs text-muted">
+                Creates a private <strong className="font-semibold text-ink">Student</strong> account. Teacher and Admin roles use institutional provisioning or the 1-click Demo Roles.
+              </p>
             </div>
           )}
 

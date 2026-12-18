@@ -37,15 +37,15 @@ export default function LiveLab() {
   const [error, setError] = useState('')
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [stream, setStream] = useState<MediaStream | null>(null)
+  const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null)
   const [reconciled, setReconciled] = useState<IngestWindowResponse | null>(null)
   const [reconciledHistory, setReconciledHistory] = useState<IngestWindowResponse[]>([])
-  const videoRef = useRef<HTMLVideoElement>(null)
   const requestRef = useRef(0)
 
   const vision = useOnDeviceVision({
     enabled: stream !== null && !synthetic && edge === 'Normal',
     stream,
-    videoElement: videoRef.current,
+    videoElement: videoEl,
   })
 
   const emitScalarWindow = useCallback(
@@ -109,13 +109,13 @@ export default function LiveLab() {
   }, [timer, stream, synthetic, edge, emitScalarWindow, vision.status, vision.visualScore, vision.occludedFlag])
 
   useEffect(() => {
-    const node = videoRef.current
+    const node = videoEl
     if (node) node.srcObject = stream
     return () => {
       stream?.getTracks().forEach(track => track.stop())
       if (node) node.srcObject = null
     }
-  }, [stream])
+  }, [stream, videoEl])
 
   async function startCamera() {
     const id = ++requestRef.current
@@ -272,7 +272,7 @@ export default function LiveLab() {
           <div className="relative grid min-h-64 place-items-center overflow-hidden rounded-2xl border border-[#393d40] bg-[#24292b] p-6">
             {stream && clear && !synthetic && (
               <video
-                ref={videoRef}
+                ref={setVideoEl}
                 autoPlay
                 muted
                 playsInline

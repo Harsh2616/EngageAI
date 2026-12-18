@@ -411,16 +411,19 @@ function Journey({ point, corrections, choose, journeyPoints }: {
         return { time: c.time, title: c.title, effort: sig.effort, understanding: sig.understanding }
       })
   const active = items[point] ?? items[0]
+  const safePoint = Math.min(point, Math.max(0, items.length - 1))
+  const xFor = (i: number) => (items.length > 1 ? 40 + (i * 520) / (items.length - 1) : 300)
+  const stepHalf = items.length > 1 ? 260 / (items.length - 1) : 0
   const graph = (key: 'effort' | 'understanding') => {
     const positions = items.map((s, i) => ({
-      x: 40 + i * 130,
+      x: xFor(i),
       y: s[key] === null ? null : 126 - (s[key] ?? 0) * 1.02,
     }))
     const d = positions.map((p, i) => {
       const prev = positions[i - 1]
       if (p.y === null) return ''
       if (!prev || prev.y === null) return `M ${p.x} ${p.y}`
-      return `C ${prev.x + 65} ${prev.y}, ${p.x - 65} ${p.y}, ${p.x} ${p.y}`
+      return `C ${prev.x + stepHalf} ${prev.y}, ${p.x - stepHalf} ${p.y}, ${p.x} ${p.y}`
     }).join(' ')
     return { d, positions }
   }
@@ -431,20 +434,20 @@ function Journey({ point, corrections, choose, journeyPoints }: {
     </div>
     <div className="mt-5 grid items-center gap-5 lg:grid-cols-[minmax(0,2.1fr)_minmax(230px,1fr)]">
       <div className="min-w-0">
-        <svg viewBox="0 0 600 140" className="block w-full" role="img" aria-label="Effort and understanding across the five lesson moments. Select a timestamp for exact values.">
+        <svg viewBox="0 0 600 140" className="block w-full" role="img" aria-label={`Effort and understanding across ${items.length} lesson moments. Select a timestamp for exact values.`}>
           {[24, 75, 126].map(y => <path key={y} d={`M40 ${y}H560`} stroke="#dce3df" strokeDasharray="4 5" />)}
-          <path d={`M${40 + point * 130} 16V126`} stroke="#9baaa1" strokeDasharray="4 4" />
+          <path d={`M${xFor(safePoint)} 16V126`} stroke="#9baaa1" strokeDasharray="4 4" />
           {(['effort', 'understanding'] as const).map((key, index) => {
             const { d, positions } = graph(key), color = index ? '#386756' : '#9a4023'
-            return <g key={key}><path d={d} fill="none" stroke={color} strokeWidth="13" opacity=".12" strokeLinecap="round"/><path d={d} fill="none" stroke={color} strokeWidth="3" strokeLinecap="round"/>{positions.map((p, i) => p.y === null ? null : <circle key={i} cx={p.x} cy={p.y} r={i === point ? 6 : 3.5} fill={color} stroke="white" strokeWidth="1.5" />)}</g>
+            return <g key={key}><path d={d} fill="none" stroke={color} strokeWidth="13" opacity=".12" strokeLinecap="round"/><path d={d} fill="none" stroke={color} strokeWidth="3" strokeLinecap="round"/>{positions.map((p, i) => p.y === null ? null : <circle key={i} cx={p.x} cy={p.y} r={i === safePoint ? 6 : 3.5} fill={color} stroke="white" strokeWidth="1.5" />)}</g>
           })}
         </svg>
-        <div className="grid grid-cols-5 gap-0.5">
-          {items.map((c, i) => <button type="button" key={`${c.time}-${i}`} onClick={() => choose(i)} aria-label={`${c.time}, ${c.title}`} aria-pressed={i === point} className={`min-h-11 rounded-lg px-0.5 font-mono text-xs tabular-nums sm:text-sm ${i === point ? 'bg-[#eaf2ed] font-semibold text-sage' : 'text-muted hover:bg-[#f3f5f2]'}`}>{c.time}</button>)}
+        <div className="grid gap-0.5" style={{ gridTemplateColumns: `repeat(${Math.max(1, items.length)}, minmax(0, 1fr))` }}>
+          {items.map((c, i) => <button type="button" key={`${c.time}-${i}`} onClick={() => choose(i)} aria-label={`${c.time}, ${c.title}`} aria-pressed={i === safePoint} className={`min-h-11 rounded-lg px-0.5 font-mono text-xs tabular-nums sm:text-sm ${i === safePoint ? 'bg-[#eaf2ed] font-semibold text-sage' : 'text-muted hover:bg-[#f3f5f2]'}`}>{c.time}</button>)}
         </div>
       </div>
       <div className="rounded-2xl border border-line bg-[#f7f8f6] p-4">
-        <p className="text-sm font-semibold">{active?.title ?? concepts[point].title}</p>
+        <p className="text-sm font-semibold">{active?.title ?? concepts[point]?.title ?? 'Lesson step'}</p>
         {(['understanding', 'effort'] as const).map((key, i) => <div key={key} className="mt-3">
           <div className="mb-1 flex items-center justify-between gap-2 text-sm text-muted"><span className="capitalize">{key}</span><span className="font-mono tabular-nums">{active[key] === null ? 'No estimate' : `${active[key]} / 100`}</span></div>
           <div className="h-2 overflow-hidden rounded-full bg-[#e2e7e3]"><div className={`h-full rounded-full transition-[width] ${i ? 'bg-clay' : 'bg-sage'}`} style={{ width: `${active[key] ?? 0}%` }} /></div>
@@ -562,7 +565,13 @@ function Companion({ active, deleted, setActive, restart, low, point, signal, co
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-sm tabular-nums text-ink">{selectedCourse.name} · {selectedCourse.done}/{selectedCourse.total} concepts mastered ({selectedCourse.pct}%)</span>
-          <Switch.Root checked={shared} onCheckedChange={setShared} aria-label="Share my record" className="group inline-flex min-h-11 items-center gap-2 rounded-full border border-line bg-[#f8f9f7] px-3.5 text-sm font-medium text-ink hover:bg-[#eef1ed]">
+          <Switch.Root
+            checked={shared}
+            disabled={!engagement?.has_data}
+            onCheckedChange={setShared}
+            aria-label="Share my record"
+            className="group inline-flex min-h-11 items-center gap-2 rounded-full border border-line bg-[#f8f9f7] px-3.5 text-sm font-medium text-ink hover:bg-[#eef1ed] disabled:opacity-50"
+          >
             <span className="relative h-[19px] w-[34px] rounded-full bg-[#c9cecb] transition-colors group-data-[state=checked]:bg-sage"><Switch.Thumb className="block size-[13px] translate-x-[3px] translate-y-[3px] rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-[18px]" /></span>
             <span>Share my record</span>
           </Switch.Root>
@@ -644,13 +653,16 @@ function SessionDialog({ modal, close, point, signal, correct, remove, review, r
   const liveRecap =
     engagement?.recap_pack?.find(r => r.chapter_index === (modal.kind === 'rewatch' ? modal.index : -1)) ??
     engagement?.recap_pack?.[modal.kind === 'rewatch' ? modal.index : -1]
+  const fallbackConcept = concepts[point] ?? concepts[0]
   const current = {
-    time: liveConcept?.time_label ?? concepts[point].time,
-    title: liveConcept?.title ?? concepts[point].title,
-    note: liveConcept?.note ?? concepts[point].note,
+    time: liveConcept?.time_label ?? fallbackConcept.time,
+    title: liveConcept?.title ?? fallbackConcept.title,
+    note: liveConcept?.note ?? fallbackConcept.note,
   }
   const receipt = engagement?.session_receipt
   const liveCard = engagement?.recap_pack?.[modal.kind === 'flashcard' ? modal.index : -1]
+  const rewatchFallback = modal.kind === 'rewatch' ? (concepts[modal.index] ?? fallbackConcept) : fallbackConcept
+  const cardFallback = modal.kind === 'flashcard' ? (flashcards[modal.index] ?? flashcards[0]) : flashcards[0]
   useEffect(() => {
     const previous = document.activeElement
     const dialog = ref.current
@@ -663,8 +675,8 @@ function SessionDialog({ modal, close, point, signal, correct, remove, review, r
   }
   return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={event => { event.preventDefault(); close() }} className="fixed inset-0 m-auto max-h-[90dvh] w-[min(calc(100%_-_2rem),32rem)] overflow-auto rounded-[20px] border border-line bg-white p-5 text-ink shadow-2xl backdrop:bg-[#191c1e70] sm:p-7">
     <div className="mb-4 flex items-start justify-between gap-3"><h2 id="dialog-title" className="pt-2 text-2xl font-semibold tracking-[-0.04em]">{titles[modal.kind]}</h2><button type="button" className={`${secondary} size-11 shrink-0 px-0`} onClick={close} aria-label="Close dialog"><X size={19} /></button></div>
-    {modal.kind === 'rewatch' && <><p className={`${mono} text-sage`}>{liveRecap?.timestamp_label ?? concepts[modal.index].time} / Lesson note</p><h3 className="mt-2 text-lg font-semibold">{liveRecap?.title ?? concepts[modal.index].title}</h3><p className="mt-2 leading-relaxed text-muted">{liveRecap?.note ?? concepts[modal.index].note}</p></>}
-    {modal.kind === 'flashcard' && <><p className="leading-relaxed text-muted">{liveCard?.flashcard_q ?? flashcards[modal.index].q}</p>{flipped && <p role="status" className="mt-4 rounded-xl bg-[#eaf2ed] p-4 text-sage">{liveCard?.flashcard_a ?? flashcards[modal.index].a}</p>}<button type="button" className={`${primary} mt-4`} onClick={() => setFlipped(v => !v)} aria-expanded={flipped}><RotateCcw size={16} />{flipped ? 'Hide answer' : 'Reveal answer'}</button></>}
+    {modal.kind === 'rewatch' && <><p className={`${mono} text-sage`}>{liveRecap?.timestamp_label ?? rewatchFallback.time} / Lesson note</p><h3 className="mt-2 text-lg font-semibold">{liveRecap?.title ?? rewatchFallback.title}</h3><p className="mt-2 leading-relaxed text-muted">{liveRecap?.note ?? rewatchFallback.note}</p></>}
+    {modal.kind === 'flashcard' && <><p className="leading-relaxed text-muted">{liveCard?.flashcard_q ?? cardFallback.q}</p>{flipped && <p role="status" className="mt-4 rounded-xl bg-[#eaf2ed] p-4 text-sage">{liveCard?.flashcard_a ?? cardFallback.a}</p>}<button type="button" className={`${primary} mt-4`} onClick={() => setFlipped(v => !v)} aria-expanded={flipped}><RotateCcw size={16} />{flipped ? 'Hide answer' : 'Reveal answer'}</button></>}
     {modal.kind === 'review' && <><p className="leading-relaxed text-muted">Come back in two days and try both flashcards without checking the answers.</p><button type="button" className={`${primary} mt-5`} onClick={review}><Check size={17} /> {reviewed ? 'Remove review note' : 'Note my review'}</button></>}
     {modal.kind === 'receipt' && <dl className="space-y-4 text-sm leading-relaxed text-muted"><div><dt className="font-semibold text-ink">What was collected</dt><dd>{receipt?.collected ?? '10s playback checkpoints and self-check taps. Zero raw camera or audio data.'}</dd></div><div><dt className="font-semibold text-ink">What was inferred</dt><dd>{receipt?.inferred ?? `${current.title}: ${signals[signal].label}. Not a grade.`}</dd></div><div><dt className="font-semibold text-ink">Steady Streak &amp; Teach-Back</dt><dd>Longest steady focus streak: {receipt?.longest_sustained_windows ?? 0} window(s){receipt?.teach_back_depth ? ` · Latest Teach-Back depth: ${receipt.teach_back_depth}` : ''}.</dd></div><div><dt className="font-semibold text-ink">Who can see it</dt><dd>{receipt?.visibility ?? 'Private to your student account.'}</dd></div></dl>}
     {modal.kind === 'correct' && <><p className="mb-4 text-sm text-muted">Choose what better describes your experience at {current.time}. This updates your Compass and Concept Journey.</p><div className="grid gap-2">{signals.map((s, i) => <button type="button" key={s.label} className={`${secondary} justify-start`} aria-pressed={i === signal} onClick={() => correct(i)}><span className="size-2 rounded-full" style={{ background: s.ink }} />{s.label}{i === signal && <Check className="ml-auto" size={16} />}</button>)}</div></>}
@@ -726,11 +738,21 @@ export default function App() {
   const [shared, setShared] = useState(false)
   const [research, setResearch] = useState(false)
   const [consentPrefs, setConsentPrefs] = useState<ConsentPrefs>(defaultConsentPrefs)
-  const [endedSessions, setEndedSessions] = useState<string[]>([])
   const [engagement, setEngagement] = useState<EngagementOverviewResponse | null>(null)
   const main = useRef<HTMLElement>(null)
-  const signal = corrections[point] ?? concepts[point].signal
+  const signal = corrections[point] ?? (concepts[point] ?? concepts[0]).signal
   const changeSignal = (i: number) => setCorrections(values => ({ ...values, [point]: i }))
+
+  useEffect(() => {
+    setEngagement(null)
+    setCorrections({})
+    setShared(false)
+    setCourse(0)
+    setActiveLectureId('lec-cs204-12')
+    setDeleted(false)
+    setActive(true)
+    setModal(null)
+  }, [user?.studentId])
 
   function navigateTo(path: string) {
     navigate(path)
@@ -802,7 +824,6 @@ export default function App() {
     setActiveLectureId('lec-cs204-12')
     setResearch(false)
     setConsentPrefs(defaultConsentPrefs)
-    setEndedSessions([])
     signOut()
     if (typeof window !== 'undefined') {
       window.sessionStorage.clear()
@@ -942,7 +963,7 @@ export default function App() {
                   path="/admin"
                   element={
                     <ProtectedRoute allowRoles={['Admin']}>
-                      <AdminStudio ended={endedSessions} onEndSession={name => setEndedSessions(prev => prev.includes(name) ? prev : [...prev, name])} />
+                      <AdminStudio />
                     </ProtectedRoute>
                   }
                 />

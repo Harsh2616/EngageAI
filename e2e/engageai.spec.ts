@@ -65,8 +65,10 @@ test.describe.serial('EngageAI Full-Stack E2E', () => {
     await page.getByRole('button', { name: /Create Session & Generate QR/i }).click()
     await expect(page.getByRole('img', { name: /QR code for class join code/i })).toBeVisible()
 
-    // Close drawer, broadcast 20s poll, and verify backend stored active poll
+    // Close drawer, broadcast 20s poll, verify zero fake consented support rows leaked onto new session
     await page.getByRole('button', { name: 'Close dialog' }).click()
+    await page.getByRole('switch', { name: 'Show consented examples' }).click()
+    await expect(page.getByText(/No consented examples for this chapter/i)).toBeVisible()
     await page.getByRole('button', { name: /Broadcast 20s Check/i }).click()
     await page.getByRole('button', { name: /Approve & Broadcast/i }).click()
     await expect(page.getByText(/20s check broadcast to Classroom/i)).toBeVisible()
@@ -79,7 +81,7 @@ test.describe.serial('EngageAI Full-Stack E2E', () => {
     expect(download.suggestedFilename()).toMatch(/\.csv$/)
   })
 
-  test('3. Admin demo flow -> Health & Sessions + Student RBAC 403 rejection', async ({ page, request }) => {
+  test('3. Admin demo flow -> Health, persisted LMS config, session revocation 401 & Student RBAC 403', async ({ page, request }) => {
     await page.goto('/')
     await page.getByRole('button', { name: 'Admin', exact: true }).click()
     await expect(page).toHaveURL(/\/admin/)
@@ -89,12 +91,18 @@ test.describe.serial('EngageAI Full-Stack E2E', () => {
     await expect(page.getByRole('heading', { name: 'Database' })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Active User Sessions' })).toBeVisible()
 
+    // Connect LMS and verify persisted state survives full page reload
+    await page.getByRole('button', { name: 'Connect LMS' }).click()
+    await expect(page.getByText(/Connected · LTI 1.3/i)).toBeVisible()
+    await page.reload()
+    await expect(page.getByText(/Connected · LTI 1.3/i)).toBeVisible()
+
     // Verify backend RBAC rejects Student token on Admin & Teacher endpoints with 403
     const loginRes = await request.post('http://127.0.0.1:8000/api/auth/login', {
       data: { email: 'aarav@engageai.edu', is_demo: true },
     })
     expect(loginRes.status()).toBe(200)
-    const { access_token } = (await loginRes.json()) as { access_token: string }
+    const { access_token, session_id } = (await loginRes.json()) as { access_token: string; session_id: string }
 
     const adminForbidden = await request.get('http://127.0.0.1:8000/api/admin/sessions', {
       headers: { Authorization: `Bearer ${access_token}` },
@@ -105,5 +113,20 @@ test.describe.serial('EngageAI Full-Stack E2E', () => {
       headers: { Authorization: `Bearer ${access_token}` },
     })
     expect(teacherForbidden.status()).toBe(403)
+
+    // Verify Admin sign-out invalidates the Student JWT immediately (401 on protected endpoint)
+    const adminLogin = await request.post('http://127.0.0.1:8000/api/auth/login', {
+      data: { email: 'neha@engageai.edu', is_demo: true },
+    })
+    const { access_token: adminToken } = (await adminLogin.json()) as { access_token: string }
+    const revokeRes = await request.delete(`http://127.0.0.1:8000/api/admin/sessions/${session_id}`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    })
+    expect(revokeRes.status()).toBe(200)
+
+    const revokedAttempt = await request.get('http://127.0.0.1:8000/api/engagement/stu-aarav', {
+      headers: { Authorization: `Bearer ${access_token}` },
+    })
+    expect(revokedAttempt.status()).toBe(401)
   })
 })

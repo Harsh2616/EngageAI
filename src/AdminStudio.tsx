@@ -1,7 +1,15 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight, ChevronDown, ShieldCheck, Users, UserX } from 'lucide-react'
 import { clay, dark, Dialog, mono, PageHeading, panel, roles, soft, type Role } from './studio-ui'
-import { connectAdminLms, fetchAdminSessions, fetchHealth, signOutAdminSession } from './services/api'
+import {
+  connectAdminLms,
+  fetchAdminFairness,
+  fetchAdminLms,
+  fetchAdminSessions,
+  fetchHealth,
+  signOutAdminSession,
+  type FairnessGroupOut,
+} from './services/api'
 
 const permissions: Record<Role, { access: string; boundary: string }> = {
   Student: { access: 'Your own recap and private answers.', boundary: 'No access to anyone else’s session.' },
@@ -9,9 +17,9 @@ const permissions: Record<Role, { access: string; boundary: string }> = {
   Admin: { access: 'Institutional session audit, LMS LTI 1.3 links, and fairness parity metrics.', boundary: 'No private session details or individual student scores.' },
 }
 
-const fairness = [
-  { title: 'Camera off', value: 94, total: '47 / 50' },
-  { title: 'Camera on', value: 96, total: '48 / 50' },
+const fallbackFairness: FairnessGroupOut[] = [
+  { title: 'Camera off', value: 94, total: 'Offline preview', windows: 0 },
+  { title: 'Camera on', value: 96, total: 'Offline preview', windows: 0 },
 ]
 
 const healthChecks = [
@@ -24,37 +32,39 @@ const healthChecks = [
 const sessionRows = [
   { name: 'Dr. Kavita Rao', role: 'Teacher', started: '09:52 IST' },
   { name: 'Aarav Mehta', role: 'Student', started: '10:01 IST' },
-  { name: 'Rohan Verma', role: 'Student', started: '10:04 IST' },
-  { name: 'Meera Nair', role: 'Student', started: '10:05 IST' },
   { name: 'Neha Kulkarni', role: 'Admin', started: '09:40 IST' },
 ] as const
 
-const lmsProviders = ['Moodle (LTI 1.3)', 'Canvas (LTI 1.3)', 'Blackboard Learn (LTI 1.3)'] as const
+const lmsProviders = ['Moodle LTI 1.3', 'Moodle (LTI 1.3)', 'Canvas (LTI 1.3)', 'Blackboard Learn (LTI 1.3)'] as const
 
 type SessionRow = { id?: string; name: string; role: string; started: string; active?: boolean }
 
-export default function AdminStudio({ ended, onEndSession }: {
-  ended: string[]
-  onEndSession: (name: string) => void
-}) {
+export default function AdminStudio() {
   const [confirmRow, setConfirmRow] = useState<SessionRow | null>(null)
   const [inspectRole, setInspectRole] = useState<Role>('Admin')
   const [healthRows, setHealthRows] = useState<{ title: string; status: string }[]>(() => [...healthChecks])
   const [rows, setRows] = useState<SessionRow[]>(() =>
     sessionRows.map(r => ({ name: r.name, role: r.role, started: r.started }))
   )
+  const [fairnessRows, setFairnessRows] = useState<FairnessGroupOut[]>(fallbackFairness)
   const [provider, setProvider] = useState<string>(lmsProviders[0])
-  const [url, setUrl] = useState('https://lms.university.edu/lti')
+  const [url, setUrl] = useState('https://lms.institution.edu/lti')
   const [connected, setConnected] = useState(false)
+  const [lmsNotice, setLmsNotice] = useState('')
 
   useEffect(() => {
     let ignore = false
-    void Promise.all([fetchHealth(), fetchAdminSessions()]).then(([health, sessions]) => {
+    void Promise.all([
+      fetchHealth(),
+      fetchAdminSessions(),
+      fetchAdminLms().catch(() => null),
+      fetchAdminFairness().catch(() => null),
+    ]).then(([health, sessions, lms, fairness]) => {
       if (ignore) return
       if (health?.components?.length) {
         setHealthRows(health.components.map(c => ({ title: c.title, status: c.status })))
       }
-      if (sessions?.length) {
+      if (sessions !== null) {
         setRows(
           sessions.map(s => ({
             id: s.id,
@@ -65,11 +75,19 @@ export default function AdminStudio({ ended, onEndSession }: {
           })),
         )
       }
+      if (lms) {
+        setProvider(lms.provider)
+        setUrl(lms.endpoint_url)
+        setConnected(lms.connected)
+      }
+      if (fairness?.groups?.length) {
+        setFairnessRows(fairness.groups)
+      }
     }).catch(() => null)
     return () => { ignore = true }
   }, [])
 
-  const activeCount = rows.filter(r => r.active !== false && !ended.includes(r.name)).length
+  const activeCount = rows.filter(r => r.active !== false).length
 
   return (
     <div className="space-y-6">
@@ -123,7 +141,7 @@ export default function AdminStudio({ ended, onEndSession }: {
             </thead>
             <tbody className="divide-y divide-line">
               {rows.map(row => {
-                const signedOut = row.active === false || ended.includes(row.name)
+                const signedOut = row.active === false
                 return (
                   <tr key={row.id ?? row.name} className="hover:bg-[#f9faf8]">
                     <th scope="row" className="px-4 py-3 text-sm font-semibold text-ink sm:px-6">{row.name}</th>
@@ -179,9 +197,19 @@ export default function AdminStudio({ ended, onEndSession }: {
             event.preventDefault()
             const nextConnected = !connected
             setConnected(nextConnected)
+            setLmsNotice('')
             void connectAdminLms({ provider, endpoint_url: url, connected: nextConnected }).then(res => {
-              if (res) setConnected(res.connected)
-            }).catch(() => null)
+              if (res) {
+                setConnected(res.connected)
+                setLmsNotice(
+                  res.connected
+                    ? `${res.provider} configuration persisted (${res.endpoint_url}).`
+                    : `${res.provider} disconnected.`,
+                )
+              }
+            }).catch(() => {
+              setLmsNotice('Unable to save LMS config cleanly.')
+            })
           }}
           className="flex flex-wrap items-center gap-2.5"
         >
@@ -192,6 +220,7 @@ export default function AdminStudio({ ended, onEndSession }: {
               onChange={event => {
                 setProvider(event.target.value)
                 setConnected(false)
+                setLmsNotice('')
               }}
               className="min-h-11 appearance-none rounded-xl border border-line bg-[#f9faf8] pr-8 pl-3.5 text-sm font-medium text-ink"
             >
@@ -210,6 +239,7 @@ export default function AdminStudio({ ended, onEndSession }: {
             onChange={event => {
               setUrl(event.target.value)
               setConnected(false)
+              setLmsNotice('')
             }}
             className="min-h-11 w-full rounded-xl border border-line bg-[#f9faf8] px-3.5 text-sm text-ink sm:w-64"
           />
@@ -219,9 +249,9 @@ export default function AdminStudio({ ended, onEndSession }: {
           </button>
         </form>
 
-        {connected && (
+        {(connected || lmsNotice) && (
           <p role="status" className="basis-full border-t border-line pt-3 text-sm text-sage">
-            {provider} configuration previewed ({url}). No connection was made or roster synced.
+            {lmsNotice || `${provider} configuration active (${url}).`}
           </p>
         )}
       </section>
@@ -253,8 +283,8 @@ export default function AdminStudio({ ended, onEndSession }: {
         <section className={`${panel} p-5 sm:p-6`}>
           <p className={`${mono} flex items-center gap-2 text-sage`}><ShieldCheck size={16} /> Admin / Fairness</p>
           <h2 className="mt-2 text-2xl font-semibold tracking-[-0.04em]">Same chance to get help.</h2>
-          <p className="mt-2 text-sm text-muted">Help offered by camera choice · parity check</p>
-          {fairness.map(row => (
+          <p className="mt-2 text-sm text-muted">Support rate by camera choice · live cohort audit</p>
+          {fairnessRows.map(row => (
             <div key={row.title} className="mt-3">
               <div className="mb-1 flex flex-wrap justify-between gap-1 text-sm">
                 <span>{row.title}</span>
@@ -276,7 +306,7 @@ export default function AdminStudio({ ended, onEndSession }: {
         <Dialog title="Sign out session?" close={() => setConfirmRow(null)}>
           <div className="space-y-4">
             <p className="text-sm leading-relaxed text-muted">
-              End the sample session for <strong className="font-semibold text-ink">{confirmRow.name}</strong>? This only updates this preview tab and does not affect any real account.
+              Revoke the active session for <strong className="font-semibold text-ink">{confirmRow.name}</strong>? Their token is immediately invalidated and they must sign in again.
             </p>
             <div className="flex flex-wrap justify-end gap-2 border-t border-line pt-4">
               <button type="button" className={soft} onClick={() => setConfirmRow(null)}>
@@ -288,8 +318,9 @@ export default function AdminStudio({ ended, onEndSession }: {
                 onClick={() => {
                   const target = confirmRow
                   setConfirmRow(null)
-                  onEndSession(target.name)
-                  setRows(prev => prev.map(r => (r.id === target.id || r.name === target.name ? { ...r, active: false } : r)))
+                  setRows(prev =>
+                    prev.map(r => ((target.id ? r.id === target.id : r.name === target.name) ? { ...r, active: false } : r)),
+                  )
                   if (target.id) {
                     void signOutAdminSession(target.id).catch(() => null)
                   }

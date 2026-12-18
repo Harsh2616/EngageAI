@@ -64,7 +64,7 @@ export function useOnDeviceVision({
         if (cancelled) return
 
         const fileset = await vision.FilesetResolver.forVisionTasks(
-          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm',
+          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0/wasm',
         )
         if (cancelled) return
 

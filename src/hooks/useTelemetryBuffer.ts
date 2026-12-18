@@ -85,6 +85,7 @@ export function useTelemetryBuffer({
   isPlaying,
   cameraActive,
   occludedFlag,
+  visualScore = null,
 }: {
   lectureId: string
   chapterIndex: number
@@ -94,11 +95,20 @@ export function useTelemetryBuffer({
   isPlaying: boolean
   cameraActive: boolean
   occludedFlag: boolean
+  visualScore?: number | null
 }) {
   const deltasRef = useRef<DeltaCounters>(emptyDeltas())
   const hiddenSinceRef = useRef<number | null>(null)
+  const mountedRef = useRef(true)
   const [bufferedCount, setBufferedCount] = useState<number>(() => readOfflineQueue().length)
   const [lastIngested, setLastIngested] = useState<IngestWindowResponse | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const enqueueOffline = useCallback((payload: IngestWindowRequest) => {
     const next = [...readOfflineQueue(), payload].slice(-MAX_OFFLINE_QUEUE)
@@ -108,8 +118,13 @@ export function useTelemetryBuffer({
 
   const flushOfflineQueue = useCallback(async () => {
     if (!getAccessToken()) return
-    const queue = readOfflineQueue()
-    if (queue.length === 0) return
+    const activeSid = getActiveStudentId()
+    const queue = readOfflineQueue().filter(item => item.student_id === activeSid)
+    if (queue.length === 0) {
+      writeOfflineQueue([])
+      if (mountedRef.current) setBufferedCount(0)
+      return
+    }
 
     const remaining: IngestWindowRequest[] = []
     for (let i = 0; i < queue.length; i++) {
@@ -119,13 +134,13 @@ export function useTelemetryBuffer({
           remaining.push(...queue.slice(i))
           break
         }
-        setLastIngested(res)
+        if (mountedRef.current) setLastIngested(res)
       } catch {
         // Drop malformed/unauthorized old items so queue never wedges permanently
       }
     }
     writeOfflineQueue(remaining)
-    setBufferedCount(remaining.length)
+    if (mountedRef.current) setBufferedCount(remaining.length)
   }, [])
 
   // Track active play seconds and document visibility hidden duration
@@ -187,13 +202,19 @@ export function useTelemetryBuffer({
         d.codingErrors > 0 ? Math.min(0.22, d.codingErrors * 0.07) : 0
       const computedInteraction = clamp01(0.64 + activityBoost - latencyPenalty - codingErrorPenalty)
 
+      const resolvedVisual = occludedFlag
+        ? 0.16
+        : cameraActive
+          ? (visualScore !== null && visualScore !== undefined ? visualScore : 0.82)
+          : null
+
       const payload: IngestWindowRequest = {
         student_id: getActiveStudentId(),
         lecture_id: lectureId,
         chapter_index: chapterIndex,
         concept_id: conceptId,
         mode,
-        visual_score: cameraActive && !occludedFlag ? 0.82 : occludedFlag ? 0.16 : null,
+        visual_score: resolvedVisual,
         playback_score: computedPlayback,
         interaction_score: computedInteraction,
         camera_active: cameraActive,
@@ -238,6 +259,7 @@ export function useTelemetryBuffer({
       mode,
       cameraActive,
       occludedFlag,
+      visualScore,
       enqueueOffline,
       flushOfflineQueue,
     ],

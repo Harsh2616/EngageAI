@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ArrowRight, Compass, LogIn, QrCode, Radio } from 'lucide-react'
 import { useAuth } from './context/AuthContext'
@@ -16,6 +16,7 @@ export default function JoinPage() {
   const [errorMsg, setErrorMsg] = useState('')
   const [joinedLecture, setJoinedLecture] = useState<LectureOut | null>(null)
   const [newlyEnrolled, setNewlyEnrolled] = useState(true)
+  const autoAttemptedRef = useRef<string | null>(null)
 
   const handleJoin = useCallback(async (rawCode: string) => {
     const cleaned = rawCode.trim().toUpperCase()
@@ -98,10 +99,12 @@ export default function JoinPage() {
   }, [code])
 
   useEffect(() => {
-    if (user && code && status === 'idle') {
-      void handleJoin(code)
-    }
-  }, [user, code, status, handleJoin])
+    if (!user || !code) return
+    const key = `${user.studentId}:${code.toUpperCase()}`
+    if (autoAttemptedRef.current === key) return
+    autoAttemptedRef.current = key
+    void handleJoin(code)
+  }, [user, code, handleJoin])
 
   return (
     <div className="mx-auto max-w-2xl">

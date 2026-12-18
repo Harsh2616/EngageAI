@@ -119,66 +119,85 @@ function exportClass(format: 'PDF' | 'CSV') {
 function Map({ selected, select, dashboard }: {
   selected: number, select: (v: number) => void, dashboard: ClassDashboardResponse | null
 }) {
-  const mappedChapters = chapters.map((c, i) => {
-    const remote = dashboard?.lost_moment_map?.find(item => item.chapter_index === i)
-    if (!remote) return { ...c, visible: c.lost >= 5, status: c.lost >= 5 ? `${c.lost} students reported getting lost` : 'Hidden · below the 5-student threshold' }
-    return {
-      ...c,
-      title: remote.title || c.title,
-      lost: remote.visible && remote.reported_lost !== null ? remote.reported_lost : 0,
-      visible: remote.visible,
-      status: remote.status,
-    }
-  })
+  const mappedChapters = dashboard
+    ? (dashboard.lecture.chapters?.length ? dashboard.lecture.chapters : chapters.map(c => c.title)).map((title, i) => {
+        const remote = dashboard.lost_moment_map?.find(item => item.chapter_index === i)
+        const baseAt = chapters[i]?.at ?? i * 300
+        return {
+          at: baseAt,
+          short: title.length > 22 ? `${title.slice(0, 20)}…` : title,
+          title,
+          lost: remote && remote.visible && remote.reported_lost !== null ? remote.reported_lost : 0,
+          visible: Boolean(remote?.visible),
+          status: remote
+            ? remote.status
+            : `Hidden · below ${dashboard.privacy_threshold}-student threshold`,
+        }
+      })
+    : chapters.map(c => ({
+        ...c,
+        visible: c.lost >= 5,
+        status: c.lost >= 5 ? `${c.lost} students reported getting lost` : 'Hidden · below the 5-student threshold',
+      }))
+
+  const safeSelected = Math.min(Math.max(0, selected), Math.max(0, mappedChapters.length - 1))
+  const chapterCount = Math.max(1, mappedChapters.length)
   const samples = Array.from({ length: 141 }, (_, i) => {
     const x = 35 + i * 5
-    const swell = mappedChapters.reduce((sum, c, j) => !c.visible ? sum : sum + c.lost * 8 * Math.exp(-((i / 140 - (j + .5) / 5) ** 2) / .006), 0)
+    const swell = mappedChapters.reduce((sum, c, j) => !c.visible ? sum : sum + c.lost * 8 * Math.exp(-((i / 140 - (j + .5) / chapterCount) ** 2) / .006), 0)
     return { x, swell, wave: Math.sin(i * 1.86) * 5 + Math.sin(i * .29) * 6 }
   })
   const layer = (i: number) => samples.map((p, j) => `${j ? 'L' : 'M'}${p.x} ${(119 - (i - 5) * 8 - p.swell * (.26 + i * .063) + p.wave * (.35 + i * .08)).toFixed(1)}`).join(' ')
-  const currentChapter = mappedChapters[selected]
+  const currentChapter = mappedChapters[safeSelected] ?? mappedChapters[0]
   return <section className={`${panel} min-w-0 p-4 sm:p-6`}>
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><p className={`${mono} text-sage`}>01 / Across the lesson</p><h2 className="mt-1 text-2xl font-semibold tracking-[-0.04em]">Lost-Moment Map</h2></div>
       <span className="inline-flex items-center gap-2 rounded-full bg-[#eaf2ed] px-3 py-2 text-sm font-semibold text-sage"><ShieldCheck size={16}/> {dashboard?.privacy_threshold ?? 5}+ Student Privacy Active</span>
     </div>
     <div className="mt-4 overflow-hidden rounded-2xl border border-[#414c45] bg-ink">
-      <svg viewBox="0 0 770 175" className="block min-h-28 w-full" role="img" aria-label="Lost reports rise highest during Conditional probability at minute 14, with smaller peaks at minutes 8 and 18. Small groups are hidden.">
+      <svg viewBox="0 0 770 175" className="block min-h-28 w-full" role="img" aria-label="Aggregated lost-moment distribution across chapters. Small groups below 5 students remain hidden.">
         <defs><linearGradient id="map-heat"><stop stopColor="#b5d5bd"/><stop offset=".28" stopColor="#d8a68d"/><stop offset=".50" stopColor="#ff9b72"/><stop offset=".7" stopColor="#e9b190"/><stop offset="1" stopColor="#a2c1ab"/></linearGradient><pattern id="map-grid" width="25" height="22" patternUnits="userSpaceOnUse"><path d="M25 0H0V22" stroke="#45544c" fill="none" opacity=".70" /></pattern></defs>
         <rect width="770" height="175" fill="url(#map-grid)" />
-        <motion.rect initial={false} animate={{ x: 35 + selected * 140 }} transition={spring} y="0" width="140" height="175" fill="#dce9dd" opacity=".09" />
-        <motion.path initial={false} animate={{ x: 105 + selected * 140 }} transition={spring} d="M0 9V165" stroke="#dbebdd" strokeOpacity=".66" strokeDasharray="3 6" />
+        <motion.rect initial={false} animate={{ x: 35 + safeSelected * (700 / chapterCount) }} transition={spring} y="0" width={700 / chapterCount} height="175" fill="#dce9dd" opacity=".09" />
+        <motion.path initial={false} animate={{ x: 35 + (safeSelected + 0.5) * (700 / chapterCount) }} transition={spring} d="M0 9V165" stroke="#dbebdd" strokeOpacity=".66" strokeDasharray="3 6" />
         {Array.from({ length: 10 }, (_, i) => <path key={i} d={layer(i)} fill="none" stroke="url(#map-heat)" opacity={.25 + i * .065} strokeWidth={i === 8 ? 2.5 : 1.2} />)}
       </svg>
     </div>
-    <div className="mt-2 flex flex-wrap gap-1.5">{mappedChapters.map((c, i) => <button key={c.at} type="button" className={`${button} grow justify-between px-2.5 ${i === selected ? 'bg-[#eaf2ed] text-sage' : 'text-muted hover:bg-[#f1f4f0]'}`} onClick={() => select(i)} aria-pressed={selected === i}><span className="font-mono text-xs">{clock(c.at)}</span>{c.short}</button>)}</div>
+    <div className="mt-2 flex flex-wrap gap-1.5">{mappedChapters.map((c, i) => <button key={`${c.at}-${c.title}`} type="button" className={`${button} grow justify-between px-2.5 ${i === safeSelected ? 'bg-[#eaf2ed] text-sage' : 'text-muted hover:bg-[#f1f4f0]'}`} onClick={() => select(i)} aria-pressed={safeSelected === i}><span className="font-mono text-xs">{clock(c.at)}</span>{c.short}</button>)}</div>
     <div aria-live="polite" className="mt-3 flex flex-wrap items-center justify-between gap-1 border-t border-line pt-3 text-sm"><span className="font-semibold">{currentChapter.title}</span><span className={currentChapter.visible ? 'font-semibold text-clay' : 'text-muted'}>{currentChapter.status}</span></div>
   </section>
 }
 
 function ClassReadout({ selected, dashboard }: { selected: number, dashboard: ClassDashboardResponse | null }) {
   const remoteBreakdown = dashboard?.compass_breakdown
-  const compassRows = remoteBreakdown && Object.keys(remoteBreakdown).length
+  const compassRows = dashboard
     ? [
-        { label: 'On Track', count: (remoteBreakdown['On Track'] ?? 0) + (remoteBreakdown['Deep Focus'] ?? 0), color: '#386756' },
-        { label: 'Stuck but Trying', count: remoteBreakdown['Stuck but Trying'] ?? 0, color: '#825100' },
-        { label: 'Drifting', count: (remoteBreakdown['Drifting'] ?? 0) + (remoteBreakdown['Needs Check-In'] ?? 0), color: '#9a4023' },
+        { label: 'On Track', count: (remoteBreakdown?.['On Track'] ?? 0) + (remoteBreakdown?.['Deep Focus'] ?? 0), color: '#386756' },
+        { label: 'Stuck but Trying', count: remoteBreakdown?.['Stuck but Trying'] ?? 0, color: '#825100' },
+        { label: 'Drifting', count: (remoteBreakdown?.['Drifting'] ?? 0) + (remoteBreakdown?.['Needs Check-In'] ?? 0), color: '#9a4023' },
       ]
     : compass
-  const denominator = Math.max(1, compassRows.reduce((sum, item) => sum + item.count, 0))
+  const totalLive = compassRows.reduce((sum, item) => sum + item.count, 0)
+  const denominator = Math.max(1, totalLive)
   const remoteChapter = dashboard?.lost_moment_map?.find(item => item.chapter_index === selected)
-  const showForecast = remoteChapter ? remoteChapter.visible : chapters[selected].lost >= 5
-  const values = dashboard?.drop_forecast_pct?.length === 5 ? dashboard.drop_forecast_pct : forecast[selected]
-  const points = values.map((v, i) => [12 + i * 62, 63 - v * 2.45])
+  const showForecast = dashboard
+    ? Boolean(remoteChapter?.visible) && dashboard.drop_forecast_pct.some(v => v > 0)
+    : (chapters[selected]?.lost ?? 0) >= 5
+  const values = dashboard?.drop_forecast_pct?.length === 5 ? dashboard.drop_forecast_pct : (forecast[selected] ?? forecast[0])
+  const points = values.map((v, i) => [12 + i * 62, 63 - Math.min(60, v * 2.45)])
   const path = points.map(([x, y], i) => !i ? `M${x} ${y}` : `C${x - 31} ${points[i - 1][1]} ${x - 31} ${y} ${x} ${y}`).join(' ')
   return <section className={`${panel} min-w-0 p-4 sm:p-5`}>
     <p className={`${mono} text-sage`}>02 / Class readout</p><h2 className="mt-1 text-xl font-semibold tracking-[-0.04em]">Class Compass</h2>
-    <p className="mt-1 text-sm text-muted">{dashboard?.total_participants ?? total} sample responses · class-wide</p>
-    <div className="mt-4 space-y-3">{compassRows.map(s => <div key={s.label}><div className="mb-1 flex items-center justify-between gap-2 text-sm"><span>{s.label}</span><span className="font-mono tabular-nums">{s.count}/{denominator}</span></div><div className="h-2 rounded-full bg-[#e6ebe6]"><div className="h-full rounded-full" style={{ width: `${s.count / denominator * 100}%`, background: s.color }} /></div></div>)}</div>
+    <p className="mt-1 text-sm text-muted">
+      {dashboard
+        ? `${totalLive} active signal(s) · ${dashboard.total_participants} enrolled`
+        : `${total} sample responses · class-wide`}
+    </p>
+    <div className="mt-4 space-y-3">{compassRows.map(s => <div key={s.label}><div className="mb-1 flex items-center justify-between gap-2 text-sm"><span>{s.label}</span><span className="font-mono tabular-nums">{s.count}/{totalLive}</span></div><div className="h-2 rounded-full bg-[#e6ebe6]"><div className="h-full rounded-full" style={{ width: `${s.count / denominator * 100}%`, background: s.color }} /></div></div>)}</div>
     <div className="mt-5 border-t border-line pt-4">
       <h3 className="text-sm font-semibold">2-minute drop forecast</h3>
-      {showForecast ? <><svg viewBox="0 0 272 73" className="mt-1 block w-full" role="img" aria-label={`Illustrative class drop estimate: ${values[0]} to ${values[4]} percent over two minutes.`}><path d={`${path}L260 64H12Z`} fill="#f1e5de"/><path d="M12 64H260" stroke="#d5dbd6" strokeDasharray="3 5"/><path d={path} fill="none" stroke="#9a4023" strokeWidth="2.5" /><circle cx="260" cy={points[4][1]} r="3.5" fill="#9a4023" /></svg><div className="flex justify-between gap-1 text-xs font-mono text-muted"><span>Now · {values[0]}%</span><span>+2m · {values[4]}%</span></div></> : <p className="mt-3 rounded-xl bg-[#f0f4ef] p-3 text-sm text-muted">Not enough shared reports to show an estimate.</p>}
-      <p className="mt-2 text-sm text-muted">Illustrative class estimate, not an individual prediction.</p>
+      {showForecast ? <><svg viewBox="0 0 272 73" className="mt-1 block w-full" role="img" aria-label={`Aggregated class drop estimate: ${values[0]} to ${values[4]} percent over two minutes.`}><path d={`${path}L260 64H12Z`} fill="#f1e5de"/><path d="M12 64H260" stroke="#d5dbd6" strokeDasharray="3 5"/><path d={path} fill="none" stroke="#9a4023" strokeWidth="2.5" /><circle cx="260" cy={points[4][1]} r="3.5" fill="#9a4023" /></svg><div className="flex justify-between gap-1 text-xs font-mono text-muted"><span>Now · {values[0]}%</span><span>+2m · {values[4]}%</span></div></> : <p className="mt-3 rounded-xl bg-[#f0f4ef] p-3 text-sm text-muted">Not enough shared reports (k &lt; {dashboard?.privacy_threshold ?? 5}) to show a cohort estimate.</p>}
+      <p className="mt-2 text-sm text-muted">Class-level cohort trend only, never an individual prediction.</p>
     </div>
   </section>
 }
@@ -240,7 +259,7 @@ function PollForm({ onCancel, onBroadcast }: { onCancel: () => void, onBroadcast
         <input type="text" required value={optionB} onChange={event => setOptionB(event.target.value)} className="mt-1 block min-h-11 w-full rounded-xl border border-line bg-[#f9faf8] px-3 text-sm text-ink" />
       </label>
     </div>
-    <p className="rounded-xl bg-[#f3f6f2] p-3 text-xs leading-relaxed text-muted">Students get 20 seconds in Classroom in this tab. No names or individual responses are shown.</p>
+    <p className="rounded-xl bg-[#f3f6f2] p-3 text-xs leading-relaxed text-muted">Students get 20 seconds in Classroom &amp; Live Sidecar via SSE sync. No names or individual responses are shown.</p>
     <div className="flex flex-wrap justify-end gap-2 border-t border-line pt-4">
       <button type="button" className={soft} onClick={onCancel}>Cancel</button>
       <button type="submit" className={dark}><Radio size={16} /> Approve &amp; Broadcast</button>
@@ -457,6 +476,7 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
     const unsubscribe = subscribeToLectureStream(activeLectureId, {
       onWindowIngested: () => refreshDashboard(activeLectureId),
       onPollBroadcast: () => refreshDashboard(activeLectureId),
+      onPollResponse: () => refreshDashboard(activeLectureId),
     })
     return () => {
       ignore = true
@@ -478,7 +498,7 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
     return created
   }
 
-  const liveSupport = dashboard?.support_list?.length
+  const liveSupport = dashboard
     ? dashboard.support_list.map(item => ({
         code: item.code,
         chapter: item.chapter_index,
@@ -494,7 +514,7 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
 
   const totalBreakdown = dashboard
     ? Object.values(dashboard.compass_breakdown).reduce((a, b) => a + b, 0)
-    : 0
+    : compass.reduce((a, b) => a + b.count, 0)
   const onTrackCombined = dashboard
     ? (dashboard.compass_breakdown['On Track'] ?? 0) + (dashboard.compass_breakdown['Deep Focus'] ?? 0)
     : compass[0].count
@@ -506,7 +526,7 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
         subtitle: `${dashboard.lecture.mode} · ${dashboard.lecture.instructor_name}`,
         participants: dashboard.total_participants,
         onTrackPct: totalBreakdown > 0 ? Math.round((onTrackCombined / totalBreakdown) * 100) : 0,
-        polls: broadcast > 0 ? broadcast : 1,
+        polls: Math.max(broadcast, dashboard.polls_count ?? 0),
         highlights: dashboard.lost_moment_map
           .filter(c => c.visible && c.reported_lost !== null)
           .map(c => `Ch.${c.chapter_index + 1} · ${c.title}: ${c.reported_lost} reported lost`)
@@ -520,11 +540,14 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
         .map(l => ({
           id: l.id,
           title: l.title,
-          subtitle: `${l.mode} · ${l.participant_count} students`,
+          subtitle: `${l.mode} · ${l.participant_count} enrolled · Code ${l.join_code ?? '—'}`,
           participants: l.participant_count,
-          onTrackPct: totalBreakdown > 0 ? Math.round((onTrackCombined / totalBreakdown) * 100) : 0,
-          polls: 1,
-          highlights: ['5+ anonymity floor preserved; zero individual video or private notes included.'],
+          onTrackPct: 0,
+          polls: 0,
+          highlights: [
+            `Click this session row to load live ${l.mode} metrics, or download aggregate ${l.join_code ?? l.id} reports.`,
+            '5+ anonymity floor preserved; zero individual video or private notes included.',
+          ],
         }))
     : pastSessions
 
@@ -537,18 +560,16 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
         setNotice(`${format} class summary downloaded (${session.title}).`)
         return
       }
+      exportClass(format)
+      setNotice(`Offline sample ${format} summary downloaded (${session.title}).`)
     } catch {
-      /* fall back to client-side aggregate export when offline or unauthenticated */
+      setNotice(`Unable to export ${format} report — ensure Teacher or Admin session is signed in.`)
     }
-    exportClass(format)
-    setNotice(`${format} class summary downloaded (${session.title}).`)
   }
 
   function goToAdmin() {
     setDialog(null)
-    if (openAdmin) { openAdmin(); return }
-    const adminBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('header nav button')).find(item => item.textContent?.trim() === 'Admin')
-    adminBtn?.click()
+    openAdmin?.()
   }
 
   return <>
@@ -584,11 +605,11 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
           {(['PDF', 'CSV'] as const).map(format => <button type="button" key={format} aria-label={`Preview and export class summary as ${format}`} className={`${button} border border-[#88978f] text-white hover:bg-[#3e4c44]`} onClick={() => setDialog({ kind: 'preview', format, session: liveCurrentSession })}><Download size={16}/>{format}</button>)}
         </div>
       </div>
-      {(notice || broadcast > 0) && <p role="status" className="relative mt-3 text-sm text-[#d0dfd5]">{notice || 'A 20s check is ready in the Classroom in this tab.'}</p>}
+      {(notice || broadcast > 0) && <p role="status" className="relative mt-3 text-sm text-[#d0dfd5]">{notice || 'A live 20s check was pushed to enrolled classrooms.'}</p>}
     </section>
     <div className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,2.2fr)_minmax(250px,1fr)]"><Map selected={selected} select={setSelected} dashboard={dashboard} /><ClassReadout selected={selected} dashboard={dashboard} /></div>
     <section className={`${panel} mt-5 p-4 sm:p-6`}>
-      <div className="flex flex-wrap items-center justify-between gap-3"><div><p className={`${mono} text-sage`}>03 / Shared by choice</p><h2 className="mt-1 text-2xl font-semibold tracking-[-0.04em]">Anonymous Support List</h2><p className="mt-1 text-sm text-muted">Only sample learners who opted in are shown. No names or camera data.</p></div><div className="flex items-center gap-2 text-sm font-semibold"><span>Show consented examples</span><Toggle checked={consented} change={setConsented} label="Show consented examples" /></div></div>
+      <div className="flex flex-wrap items-center justify-between gap-3"><div><p className={`${mono} text-sage`}>03 / Shared by choice</p><h2 className="mt-1 text-2xl font-semibold tracking-[-0.04em]">Anonymous Support List</h2><p className="mt-1 text-sm text-muted">Only learners who opted in are shown. No names or camera data.</p></div><div className="flex items-center gap-2 text-sm font-semibold"><span>Show consented examples</span><Toggle checked={consented} change={setConsented} label="Show consented examples" /></div></div>
       {consented && rows.length ? <div className="mt-4 grid gap-2">{rows.map(row => <button type="button" key={row.code} onClick={() => setDialog({ kind: 'why', entry: row })} className="grid min-h-12 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 rounded-xl border border-line px-3 py-2 text-left text-sm hover:bg-[#f3f6f2] sm:grid-cols-[5rem_9rem_minmax(0,1fr)_auto]"><span className="font-mono font-semibold text-sage">{row.code}</span><span className="font-mono text-muted">{row.window}</span><span className="col-span-2 row-start-2 sm:col-span-1 sm:row-start-auto">{row.issue}</span><span className="col-start-3 row-start-1 inline-flex items-center gap-1 font-semibold text-sage sm:col-start-4">Why <ArrowUpRight size={15}/></span></button>)}</div> :
         <p className="mt-4 rounded-xl bg-[#f3f6f2] p-3 text-sm text-muted">{consented ? 'No consented examples for this chapter. Try Conditional or Tree diagrams.' : 'The list is closed by default. Turn on the sample view to see how consented support works.'}</p>}
     </section>
@@ -612,9 +633,9 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
       <SessionsDrawer broadcast={broadcast} activeSession={liveCurrentSession} activeLecture={activeLecture} history={liveHistory} supportCount={liveSupport.length} onPreview={(format, session) => setDialog({ kind: 'preview', format, session })} onCreateSession={handleCreateSession} onSelectLecture={id => setSelectedLectureId(id)} onOpenAdmin={openAdmin ? goToAdmin : undefined} />
     </Dialog>}
     {dialog?.kind === 'why' && <Dialog title={`Why ${dialog.entry.code} hit a snag`} side close={() => setDialog(null)}>
-      <p className={`${mono} text-sage`}>{dialog.entry.window} / sample learning moment</p><p className="mt-4 text-muted">This learner chose to share where they got stuck. Their shared practice answers point to a specific step, not a lack of ability.</p>
+      <p className={`${mono} text-sage`}>{dialog.entry.window} / consented support moment</p><p className="mt-4 text-muted">This learner chose to share where they got stuck. Their shared practice signals point to a specific step, not a lack of ability.</p>
       {[{ title: 'What clicked', label: dialog.entry.plus, value: dialog.entry.a, color: 'bg-sage', text: 'text-sage' }, { title: 'What got in the way', label: dialog.entry.minus, value: dialog.entry.b, color: 'bg-clay', text: 'text-clay' }].map(item => <div key={item.title} className="mt-5"><p className={`text-sm font-semibold ${item.text}`}>{item.title}</p><div className="my-1 flex justify-between gap-2 text-sm"><span>{item.label}</span><span className="shrink-0 font-mono">{item.value}%</span></div><div className="h-2 rounded-full bg-[#e6ebe6]"><div className={`h-2 rounded-full ${item.color}`} style={{ width: `${item.value}%` }}/></div></div>)}
-      <p className="mt-4 text-sm text-muted">Bar lengths represent example evidence strength, not a grade.</p><p className="mt-5 flex items-start gap-2 rounded-xl bg-[#eaf2ed] p-3 text-sm text-sage"><ArrowRight className="mt-0.5 shrink-0" size={16}/> Rework one example together, then offer the same check to the whole class.</p>
+      <p className="mt-4 text-sm text-muted">Bar lengths represent signal strength, not a grade.</p><p className="mt-5 flex items-start gap-2 rounded-xl bg-[#eaf2ed] p-3 text-sm text-sage"><ArrowRight className="mt-0.5 shrink-0" size={16}/> Rework one example together, then offer the same check to the whole class.</p>
     </Dialog>}
   </>
 }
