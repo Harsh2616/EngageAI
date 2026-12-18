@@ -1,7 +1,16 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { ArrowRight, ArrowUpRight, Check, Copy, Download, Flag, FolderOpen, Radio, ShieldCheck, Users } from 'lucide-react'
 import { motion } from 'motion/react'
 import { button, chapters, clock, dark, Dialog, mono, PageHeading, panel, soft, spring, Toggle } from './studio-ui'
+import {
+  broadcastPoll,
+  fetchClassDashboard,
+  fetchLectures,
+  getReportExportUrl,
+  subscribeToLectureStream,
+  type ClassDashboardResponse,
+  type LectureOut,
+} from './services/api'
 
 const compass = [
   { label: 'On Track', count: 14, color: '#386756' },
@@ -104,17 +113,31 @@ function exportClass(format: 'PDF' | 'CSV') {
   download(new Blob([pdf], { type: 'application/pdf' }), 'engageai-class-summary.pdf')
 }
 
-function Map({ selected, select }: { selected: number, select: (v: number) => void }) {
+function Map({ selected, select, dashboard }: {
+  selected: number, select: (v: number) => void, dashboard: ClassDashboardResponse | null
+}) {
+  const mappedChapters = chapters.map((c, i) => {
+    const remote = dashboard?.lost_moment_map?.find(item => item.chapter_index === i)
+    if (!remote) return { ...c, visible: c.lost >= 5, status: c.lost >= 5 ? `${c.lost} students reported getting lost` : 'Hidden · below the 5-student threshold' }
+    return {
+      ...c,
+      title: remote.title || c.title,
+      lost: remote.visible && remote.reported_lost !== null ? remote.reported_lost : 0,
+      visible: remote.visible,
+      status: remote.status,
+    }
+  })
   const samples = Array.from({ length: 141 }, (_, i) => {
     const x = 35 + i * 5
-    const swell = chapters.reduce((sum, c, j) => c.lost < 5 ? sum : sum + c.lost * 8 * Math.exp(-((i / 140 - (j + .5) / 5) ** 2) / .006), 0)
+    const swell = mappedChapters.reduce((sum, c, j) => !c.visible ? sum : sum + c.lost * 8 * Math.exp(-((i / 140 - (j + .5) / 5) ** 2) / .006), 0)
     return { x, swell, wave: Math.sin(i * 1.86) * 5 + Math.sin(i * .29) * 6 }
   })
   const layer = (i: number) => samples.map((p, j) => `${j ? 'L' : 'M'}${p.x} ${(119 - (i - 5) * 8 - p.swell * (.26 + i * .063) + p.wave * (.35 + i * .08)).toFixed(1)}`).join(' ')
+  const currentChapter = mappedChapters[selected]
   return <section className={`${panel} min-w-0 p-4 sm:p-6`}>
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><p className={`${mono} text-sage`}>01 / Across the lesson</p><h2 className="mt-1 text-2xl font-semibold tracking-[-0.04em]">Lost-Moment Map</h2></div>
-      <span className="inline-flex items-center gap-2 rounded-full bg-[#eaf2ed] px-3 py-2 text-sm font-semibold text-sage"><ShieldCheck size={16}/> 5+ Student Privacy Active</span>
+      <span className="inline-flex items-center gap-2 rounded-full bg-[#eaf2ed] px-3 py-2 text-sm font-semibold text-sage"><ShieldCheck size={16}/> {dashboard?.privacy_threshold ?? 5}+ Student Privacy Active</span>
     </div>
     <div className="mt-4 overflow-hidden rounded-2xl border border-[#414c45] bg-ink">
       <svg viewBox="0 0 770 175" className="block min-h-28 w-full" role="img" aria-label="Lost reports rise highest during Conditional probability at minute 14, with smaller peaks at minutes 8 and 18. Small groups are hidden.">
@@ -125,32 +148,43 @@ function Map({ selected, select }: { selected: number, select: (v: number) => vo
         {Array.from({ length: 10 }, (_, i) => <path key={i} d={layer(i)} fill="none" stroke="url(#map-heat)" opacity={.25 + i * .065} strokeWidth={i === 8 ? 2.5 : 1.2} />)}
       </svg>
     </div>
-    <div className="mt-2 flex flex-wrap gap-1.5">{chapters.map((c, i) => <button key={c.at} type="button" className={`${button} grow justify-between px-2.5 ${i === selected ? 'bg-[#eaf2ed] text-sage' : 'text-muted hover:bg-[#f1f4f0]'}`} onClick={() => select(i)} aria-pressed={selected === i}><span className="font-mono text-xs">{clock(c.at)}</span>{c.short}</button>)}</div>
-    <div aria-live="polite" className="mt-3 flex flex-wrap items-center justify-between gap-1 border-t border-line pt-3 text-sm"><span className="font-semibold">{chapters[selected].title}</span><span className={chapters[selected].lost >= 5 ? 'font-semibold text-clay' : 'text-muted'}>{chapters[selected].lost >= 5 ? `${chapters[selected].lost} students reported getting lost` : 'Hidden · below the 5-student threshold'}</span></div>
+    <div className="mt-2 flex flex-wrap gap-1.5">{mappedChapters.map((c, i) => <button key={c.at} type="button" className={`${button} grow justify-between px-2.5 ${i === selected ? 'bg-[#eaf2ed] text-sage' : 'text-muted hover:bg-[#f1f4f0]'}`} onClick={() => select(i)} aria-pressed={selected === i}><span className="font-mono text-xs">{clock(c.at)}</span>{c.short}</button>)}</div>
+    <div aria-live="polite" className="mt-3 flex flex-wrap items-center justify-between gap-1 border-t border-line pt-3 text-sm"><span className="font-semibold">{currentChapter.title}</span><span className={currentChapter.visible ? 'font-semibold text-clay' : 'text-muted'}>{currentChapter.status}</span></div>
   </section>
 }
 
-function ClassReadout({ selected }: { selected: number }) {
-  const values = forecast[selected]
+function ClassReadout({ selected, dashboard }: { selected: number, dashboard: ClassDashboardResponse | null }) {
+  const remoteBreakdown = dashboard?.compass_breakdown
+  const compassRows = remoteBreakdown && Object.keys(remoteBreakdown).length
+    ? [
+        { label: 'On Track', count: (remoteBreakdown['On Track'] ?? 0) + (remoteBreakdown['Deep Focus'] ?? 0), color: '#386756' },
+        { label: 'Stuck but Trying', count: remoteBreakdown['Stuck but Trying'] ?? 0, color: '#825100' },
+        { label: 'Drifting', count: (remoteBreakdown['Drifting'] ?? 0) + (remoteBreakdown['Needs Check-In'] ?? 0), color: '#9a4023' },
+      ]
+    : compass
+  const denominator = Math.max(1, compassRows.reduce((sum, item) => sum + item.count, 0))
+  const remoteChapter = dashboard?.lost_moment_map?.find(item => item.chapter_index === selected)
+  const showForecast = remoteChapter ? remoteChapter.visible : chapters[selected].lost >= 5
+  const values = dashboard?.drop_forecast_pct?.length === 5 ? dashboard.drop_forecast_pct : forecast[selected]
   const points = values.map((v, i) => [12 + i * 62, 63 - v * 2.45])
   const path = points.map(([x, y], i) => !i ? `M${x} ${y}` : `C${x - 31} ${points[i - 1][1]} ${x - 31} ${y} ${x} ${y}`).join(' ')
   return <section className={`${panel} min-w-0 p-4 sm:p-5`}>
     <p className={`${mono} text-sage`}>02 / Class readout</p><h2 className="mt-1 text-xl font-semibold tracking-[-0.04em]">Class Compass</h2>
-    <p className="mt-1 text-sm text-muted">{total} sample responses · class-wide</p>
-    <div className="mt-4 space-y-3">{compass.map(s => <div key={s.label}><div className="mb-1 flex items-center justify-between gap-2 text-sm"><span>{s.label}</span><span className="font-mono tabular-nums">{s.count}/{total}</span></div><div className="h-2 rounded-full bg-[#e6ebe6]"><div className="h-full rounded-full" style={{ width: `${s.count / total * 100}%`, background: s.color }} /></div></div>)}</div>
+    <p className="mt-1 text-sm text-muted">{dashboard?.total_participants ?? total} sample responses · class-wide</p>
+    <div className="mt-4 space-y-3">{compassRows.map(s => <div key={s.label}><div className="mb-1 flex items-center justify-between gap-2 text-sm"><span>{s.label}</span><span className="font-mono tabular-nums">{s.count}/{denominator}</span></div><div className="h-2 rounded-full bg-[#e6ebe6]"><div className="h-full rounded-full" style={{ width: `${s.count / denominator * 100}%`, background: s.color }} /></div></div>)}</div>
     <div className="mt-5 border-t border-line pt-4">
       <h3 className="text-sm font-semibold">2-minute drop forecast</h3>
-      {chapters[selected].lost >= 5 ? <><svg viewBox="0 0 272 73" className="mt-1 block w-full" role="img" aria-label={`Illustrative class drop estimate: ${values[0]} to ${values[4]} percent over two minutes.`}><path d={`${path}L260 64H12Z`} fill="#f1e5de"/><path d="M12 64H260" stroke="#d5dbd6" strokeDasharray="3 5"/><path d={path} fill="none" stroke="#9a4023" strokeWidth="2.5" /><circle cx="260" cy={points[4][1]} r="3.5" fill="#9a4023" /></svg><div className="flex justify-between gap-1 text-xs font-mono text-muted"><span>Now · {values[0]}%</span><span>+2m · {values[4]}%</span></div></> : <p className="mt-3 rounded-xl bg-[#f0f4ef] p-3 text-sm text-muted">Not enough shared reports to show an estimate.</p>}
+      {showForecast ? <><svg viewBox="0 0 272 73" className="mt-1 block w-full" role="img" aria-label={`Illustrative class drop estimate: ${values[0]} to ${values[4]} percent over two minutes.`}><path d={`${path}L260 64H12Z`} fill="#f1e5de"/><path d="M12 64H260" stroke="#d5dbd6" strokeDasharray="3 5"/><path d={path} fill="none" stroke="#9a4023" strokeWidth="2.5" /><circle cx="260" cy={points[4][1]} r="3.5" fill="#9a4023" /></svg><div className="flex justify-between gap-1 text-xs font-mono text-muted"><span>Now · {values[0]}%</span><span>+2m · {values[4]}%</span></div></> : <p className="mt-3 rounded-xl bg-[#f0f4ef] p-3 text-sm text-muted">Not enough shared reports to show an estimate.</p>}
       <p className="mt-2 text-sm text-muted">Illustrative class estimate, not an individual prediction.</p>
     </div>
   </section>
 }
 
-function PollForm({ onCancel, onBroadcast }: { onCancel: () => void, onBroadcast: (question: string) => void }) {
+function PollForm({ onCancel, onBroadcast }: { onCancel: () => void, onBroadcast: (question: string, options: [string, string]) => void }) {
   const [draft, setDraft] = useState(defaultPollPrompt)
   const [optionA, setOptionA] = useState('A. Only the green marbles')
   const [optionB, setOptionB] = useState('B. All the marbles in the bag')
-  return <form className="space-y-4" onSubmit={event => { event.preventDefault(); if (draft.trim()) onBroadcast(draft.trim()) }}>
+  return <form className="space-y-4" onSubmit={event => { event.preventDefault(); if (draft.trim()) onBroadcast(draft.trim(), [optionA.trim() || 'Option A', optionB.trim() || 'Option B']) }}>
     <p className="text-sm text-muted">2-minute drafted question from Min 14 (Conditional probability) — edit before sending to Classroom.</p>
     <label className="block text-sm font-semibold">
       Question prompt
@@ -210,8 +244,9 @@ function ReportPreview({ format, session, onClose, onConfirm }: {
   </div>
 }
 
-function SessionsDrawer({ broadcast, onPreview, onOpenAdmin }: {
-  broadcast: number, onPreview: (format: 'PDF' | 'CSV', session: SessionSummary) => void, onOpenAdmin: () => void
+function SessionsDrawer({ broadcast, activeSession, history, supportCount, onPreview, onOpenAdmin }: {
+  broadcast: number, activeSession: SessionSummary, history: SessionSummary[], supportCount: number,
+  onPreview: (format: 'PDF' | 'CSV', session: SessionSummary) => void, onOpenAdmin: () => void
 }) {
   const [mode, setMode] = useState<typeof sessionModes[number]>('Live Class')
   const [copied, setCopied] = useState(false)
@@ -225,13 +260,13 @@ function SessionsDrawer({ broadcast, onPreview, onOpenAdmin }: {
       <div className="flex items-start justify-between gap-2">
         <div>
           <p className={`${mono} text-sage`}>Current Session</p>
-          <h3 className="mt-1 text-base font-semibold text-ink">{currentSession.title}</h3>
-          <p className="text-sm text-muted">{total} sample learners · {compass[0].count} on track · {support.length} consented support entries</p>
+          <h3 className="mt-1 text-base font-semibold text-ink">{activeSession.title}</h3>
+          <p className="text-sm text-muted">{activeSession.participants} sample learners · {compass[0].count} on track · {supportCount} consented support entries</p>
         </div>
       </div>
       <p className="text-xs text-muted">{broadcast > 0 ? `20s check broadcast (${broadcast}× in this tab).` : 'No 20s check broadcast yet in this tab.'}</p>
       <div className="flex flex-wrap gap-2 pt-1">
-        {(['PDF', 'CSV'] as const).map(format => <button key={format} type="button" className={soft} onClick={() => onPreview(format, currentSession)}><Download size={15} /> Preview {format}</button>)}
+        {(['PDF', 'CSV'] as const).map(format => <button key={format} type="button" className={soft} onClick={() => onPreview(format, activeSession)}><Download size={15} /> Preview {format}</button>)}
       </div>
     </section>
 
@@ -251,7 +286,7 @@ function SessionsDrawer({ broadcast, onPreview, onOpenAdmin }: {
     <section className="space-y-2.5">
       <p className={`${mono} text-muted`}>Past Sessions</p>
       <div className="divide-y divide-line rounded-xl border border-line">
-        {pastSessions.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3.5">
+        {history.map(item => <div key={item.id} className="flex items-center justify-between gap-3 p-3.5">
           <div className="min-w-0">
             <p className="text-sm font-semibold text-ink">{item.title}</p>
             <p className="text-xs tabular-nums text-muted">{item.subtitle}</p>
@@ -277,7 +312,98 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
   const [consented, setConsented] = useState(false)
   const [dialog, setDialog] = useState<StudioDialog | null>(null)
   const [notice, setNotice] = useState('')
-  const rows = support.filter(s => s.chapter === selected)
+  const [dashboard, setDashboard] = useState<ClassDashboardResponse | null>(null)
+  const [lectures, setLectures] = useState<LectureOut[]>([])
+
+  const activeLectureId = lectures.find(l => l.active)?.id ?? 'lec-cs204-12'
+
+  const refreshDashboard = useCallback((lectureId: string) => {
+    void fetchClassDashboard(lectureId).then(res => {
+      if (res) setDashboard(res)
+    })
+  }, [])
+
+  useEffect(() => {
+    let ignore = false
+    void Promise.all([fetchLectures(), fetchClassDashboard('lec-cs204-12')]).then(([lectureRows, dash]) => {
+      if (ignore) return
+      if (lectureRows?.length) setLectures(lectureRows)
+      if (dash) setDashboard(dash)
+    })
+    const unsubscribe = subscribeToLectureStream('lec-cs204-12', {
+      onWindowIngested: () => refreshDashboard('lec-cs204-12'),
+      onPollBroadcast: () => refreshDashboard('lec-cs204-12'),
+    })
+    return () => {
+      ignore = true
+      unsubscribe()
+    }
+  }, [refreshDashboard])
+
+  const liveSupport = dashboard?.support_list?.length
+    ? dashboard.support_list.map(item => ({
+        code: item.code,
+        chapter: item.chapter_index,
+        window: item.window,
+        issue: item.issue,
+        plus: item.positive_factor,
+        minus: item.friction_factor,
+        a: item.positive_strength,
+        b: item.friction_strength,
+      }))
+    : support
+  const rows = liveSupport.filter(s => s.chapter === selected)
+
+  const liveCurrentSession: SessionSummary = dashboard
+    ? {
+        id: dashboard.lecture.id,
+        title: dashboard.lecture.title,
+        subtitle: `${dashboard.lecture.mode} · ${dashboard.lecture.instructor_name}`,
+        participants: dashboard.total_participants,
+        onTrackPct: Math.round(
+          ((dashboard.compass_breakdown['On Track'] ?? 14) /
+            Math.max(1, Object.values(dashboard.compass_breakdown).reduce((a, b) => a + b, 0))) *
+            100,
+        ),
+        polls: 1,
+        highlights: dashboard.lost_moment_map
+          .filter(c => c.visible && c.reported_lost !== null)
+          .map(c => `Ch.${c.chapter_index + 1} · ${c.title}: ${c.reported_lost} reported lost`)
+          .concat(`${dashboard.privacy_threshold}+ anonymity floor preserved; chapters below ${dashboard.privacy_threshold} reports stay hidden.`),
+      }
+    : currentSession
+
+  const liveHistory: SessionSummary[] = lectures.length > 1
+    ? lectures
+        .filter(l => l.id !== liveCurrentSession.id)
+        .map(l => ({
+          id: l.id,
+          title: l.title,
+          subtitle: `${l.mode} · ${l.participant_count} students`,
+          participants: l.participant_count,
+          onTrackPct: 78,
+          polls: 1,
+          highlights: ['5+ anonymity floor preserved; zero individual video or private notes included.'],
+        }))
+    : pastSessions
+
+  async function handleExportReport(format: 'PDF' | 'CSV', session: SessionSummary) {
+    const lectureId = session.id === 'current' ? activeLectureId : session.id
+    const url = getReportExportUrl(lectureId, format.toLowerCase() as 'csv' | 'pdf')
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(4000) })
+      if (res.ok) {
+        const blob = await res.blob()
+        download(blob, `engageai-${lectureId}-summary.${format.toLowerCase()}`)
+        setNotice(`${format} class summary downloaded (${session.title}).`)
+        return
+      }
+    } catch {
+      /* fall back to client-side aggregate export when offline */
+    }
+    exportClass(format)
+    setNotice(`${format} class summary downloaded (${session.title}).`)
+  }
 
   function goToAdmin() {
     setDialog(null)
@@ -296,25 +422,35 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
       <div className="relative flex flex-wrap items-end justify-between gap-4"><div className="min-w-0 border-l-2 border-[#dc977c] pl-3 sm:pl-4"><p className={`${mono} flex items-center gap-2 text-[#efb29c]`}><Flag size={15}/> Do Next</p><h2 className="mt-1 text-2xl font-semibold tracking-[-0.04em] sm:text-3xl">Re-explain Min 14: <span className="text-[#efb29c]">9 students lost</span></h2><p className="mt-2 text-sm text-[#d0dfd5]">Start with why the clue narrows the group to green marbles.</p></div>
         <div className="flex flex-wrap gap-2">
           <button type="button" className={`${button} bg-[#eaf3ec] text-ink hover:bg-[#d0e7d7]`} onClick={() => setDialog({ kind: 'poll' })}><Radio size={16}/> Broadcast 20s Check</button>
-          {(['PDF', 'CSV'] as const).map(format => <button type="button" key={format} aria-label={`Preview and export class summary as ${format}`} className={`${button} border border-[#88978f] text-white hover:bg-[#3e4c44]`} onClick={() => setDialog({ kind: 'preview', format, session: currentSession })}><Download size={16}/>{format}</button>)}
+          {(['PDF', 'CSV'] as const).map(format => <button type="button" key={format} aria-label={`Preview and export class summary as ${format}`} className={`${button} border border-[#88978f] text-white hover:bg-[#3e4c44]`} onClick={() => setDialog({ kind: 'preview', format, session: liveCurrentSession })}><Download size={16}/>{format}</button>)}
         </div>
       </div>
       {(notice || broadcast > 0) && <p role="status" className="relative mt-3 text-sm text-[#d0dfd5]">{notice || 'A 20s check is ready in the Classroom in this tab.'}</p>}
     </section>
-    <div className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,2.2fr)_minmax(250px,1fr)]"><Map selected={selected} select={setSelected} /><ClassReadout selected={selected} /></div>
+    <div className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,2.2fr)_minmax(250px,1fr)]"><Map selected={selected} select={setSelected} dashboard={dashboard} /><ClassReadout selected={selected} dashboard={dashboard} /></div>
     <section className={`${panel} mt-5 p-4 sm:p-6`}>
       <div className="flex flex-wrap items-center justify-between gap-3"><div><p className={`${mono} text-sage`}>03 / Shared by choice</p><h2 className="mt-1 text-2xl font-semibold tracking-[-0.04em]">Anonymous Support List</h2><p className="mt-1 text-sm text-muted">Only sample learners who opted in are shown. No names or camera data.</p></div><div className="flex items-center gap-2 text-sm font-semibold"><span>Show consented examples</span><Toggle checked={consented} change={setConsented} label="Show consented examples" /></div></div>
       {consented && rows.length ? <div className="mt-4 grid gap-2">{rows.map(row => <button type="button" key={row.code} onClick={() => setDialog({ kind: 'why', entry: row })} className="grid min-h-12 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 rounded-xl border border-line px-3 py-2 text-left text-sm hover:bg-[#f3f6f2] sm:grid-cols-[5rem_9rem_minmax(0,1fr)_auto]"><span className="font-mono font-semibold text-sage">{row.code}</span><span className="font-mono text-muted">{row.window}</span><span className="col-span-2 row-start-2 sm:col-span-1 sm:row-start-auto">{row.issue}</span><span className="col-start-3 row-start-1 inline-flex items-center gap-1 font-semibold text-sage sm:col-start-4">Why <ArrowUpRight size={15}/></span></button>)}</div> :
         <p className="mt-4 rounded-xl bg-[#f3f6f2] p-3 text-sm text-muted">{consented ? 'No consented examples for this chapter. Try Conditional or Tree diagrams.' : 'The list is closed by default. Turn on the sample view to see how consented support works.'}</p>}
     </section>
     {dialog?.kind === 'poll' && <Dialog title="Broadcast Poll / 20s Check" close={() => setDialog(null)}>
-      <PollForm onCancel={() => setDialog(null)} onBroadcast={question => { send(); setNotice(`20s check broadcast to Classroom: “${question}”`); setDialog(null) }} />
+      <PollForm onCancel={() => setDialog(null)} onBroadcast={(question, options) => {
+        send()
+        setNotice(`20s check broadcast to Classroom: “${question}”`)
+        setDialog(null)
+        void broadcastPoll({ lecture_id: activeLectureId, question, options, duration_seconds: 20 })
+      }} />
     </Dialog>}
     {dialog?.kind === 'preview' && <Dialog title={`${dialog.format} Report Preview`} close={() => setDialog(null)}>
-      <ReportPreview format={dialog.format} session={dialog.session} onClose={() => setDialog(null)} onConfirm={() => { exportClass(dialog.format); setNotice(`${dialog.format} class summary downloaded (${dialog.session.title}).`); setDialog(null) }} />
+      <ReportPreview format={dialog.format} session={dialog.session} onClose={() => setDialog(null)} onConfirm={() => {
+        const targetFormat = dialog.format
+        const targetSession = dialog.session
+        setDialog(null)
+        void handleExportReport(targetFormat, targetSession)
+      }} />
     </Dialog>}
     {dialog?.kind === 'sessions' && <Dialog title="Sessions & Reports" side close={() => setDialog(null)}>
-      <SessionsDrawer broadcast={broadcast} onPreview={(format, session) => setDialog({ kind: 'preview', format, session })} onOpenAdmin={goToAdmin} />
+      <SessionsDrawer broadcast={broadcast} activeSession={liveCurrentSession} history={liveHistory} supportCount={liveSupport.length} onPreview={(format, session) => setDialog({ kind: 'preview', format, session })} onOpenAdmin={goToAdmin} />
     </Dialog>}
     {dialog?.kind === 'why' && <Dialog title={`Why ${dialog.entry.code} hit a snag`} side close={() => setDialog(null)}>
       <p className={`${mono} text-sage`}>{dialog.entry.window} / sample learning moment</p><p className="mt-4 text-muted">This learner chose to share where they got stuck. Their shared practice answers point to a specific step, not a lack of ability.</p>

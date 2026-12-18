@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { EyeOff, FlaskConical, RefreshCw, ShieldCheck, User, Video, VideoOff } from 'lucide-react'
 import { button, Dialog, mono, PageHeading, panel, soft } from './studio-ui'
+import { getActiveStudentId, ingestWindow, type IngestWindowResponse } from './services/api'
 
 const edgeOptions = ['Normal', 'Camera Denied', 'Face Covered / Poor Light', 'Reconnecting'] as const
 type EdgeState = typeof edgeOptions[number]
@@ -46,8 +47,28 @@ export default function LiveLab() {
   const [error, setError] = useState('')
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [stream, setStream] = useState<MediaStream | null>(null)
+  const [reconciled, setReconciled] = useState<IngestWindowResponse | null>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const requestRef = useRef(0)
+
+  const emitScalarWindow = useCallback((currentEdge: EdgeState, isSynthetic: boolean, hasStream: boolean) => {
+    if (!hasStream && !isSynthetic) return
+    const cameraAvailable = currentEdge === 'Normal'
+    const occluded = currentEdge === 'Face Covered / Poor Light'
+    void ingestWindow({
+      student_id: getActiveStudentId(),
+      lecture_id: 'lec-cs204-12',
+      chapter_index: 2,
+      mode: 'Live Class',
+      visual_score: cameraAvailable ? 0.84 : occluded ? 0.16 : null,
+      playback_score: 0.87,
+      interaction_score: 0.80,
+      camera_active: hasStream && cameraAvailable && !isSynthetic,
+      occluded_flag: occluded,
+    }).then(res => {
+      if (res) setReconciled(res)
+    })
+  }, [])
 
   useEffect(() => {
     const id = window.setInterval(() => setTimer(t => (t === 1 ? 10 : t - 1)), 1000)
@@ -56,6 +77,12 @@ export default function LiveLab() {
       requestRef.current++
     }
   }, [])
+
+  useEffect(() => {
+    if (timer === 10 && (stream !== null || synthetic)) {
+      emitScalarWindow(edge, synthetic, stream !== null)
+    }
+  }, [timer, stream, synthetic, edge, emitScalarWindow])
 
   useEffect(() => {
     const node = videoRef.current
@@ -83,6 +110,7 @@ export default function LiveLab() {
       setStream(next)
       setSynthetic(false)
       setEdge('Normal')
+      emitScalarWindow('Normal', false, true)
     } catch {
       if (id === requestRef.current) {
         setStream(null)
@@ -99,21 +127,27 @@ export default function LiveLab() {
 
   function toggleSynthetic() {
     stopCamera()
-    setSynthetic(v => !v)
+    const nextSynthetic = !synthetic
+    setSynthetic(nextSynthetic)
     setEdge('Normal')
     setError('')
+    if (nextSynthetic) emitScalarWindow('Normal', true, false)
+    else setReconciled(null)
   }
 
   function selectEdge(next: EdgeState) {
     if (next !== 'Normal') stopCamera()
     setEdge(next)
     setError('')
+    if (synthetic || stream !== null) emitScalarWindow(next, synthetic, next === 'Normal' && stream !== null)
   }
 
   const clear = edge === 'Normal'
-  const visual = clear ? 0.42 : edge === 'Face Covered / Poor Light' ? 0.08 : 0
-  const score = visual + 0.26 + 0.16
-  const confidence = clear ? 94 : edge === 'Face Covered / Poor Light' ? 18 : 0
+  const visual = reconciled ? reconciled.visual_contribution : clear ? 0.42 : edge === 'Face Covered / Poor Light' ? 0.08 : 0
+  const playback = reconciled ? reconciled.playback_contribution : 0.26
+  const interaction = reconciled ? reconciled.interaction_contribution : 0.16
+  const score = reconciled ? reconciled.total_score : visual + playback + interaction
+  const confidence = reconciled ? reconciled.confidence : clear ? 94 : edge === 'Face Covered / Poor Light' ? 18 : 0
 
   return (
     <div className="space-y-5">
@@ -320,14 +354,14 @@ export default function LiveLab() {
 
             <div className="space-y-3 border-t border-line pt-4">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
-                <span>Visual Cues ({visual.toFixed(2)}) + Playback (0.26) + Interaction (0.16)</span>
+                <span>Visual Cues ({visual.toFixed(2)}) + Playback ({playback.toFixed(2)}) + Interaction ({interaction.toFixed(2)})</span>
                 <span className="font-mono font-semibold tabular-nums text-ink">= {score.toFixed(2)}</span>
               </div>
 
               {[
                 { label: 'Visual', value: visual, color: 'bg-sage' },
-                { label: 'Playback', value: 0.26, color: 'bg-ink' },
-                { label: 'Interaction', value: 0.16, color: 'bg-[#825100]' },
+                { label: 'Playback', value: playback, color: 'bg-ink' },
+                { label: 'Interaction', value: interaction, color: 'bg-[#825100]' },
               ].map(row => (
                 <div key={row.label} className="grid grid-cols-[5.5rem_1fr_2.75rem] items-center gap-3 text-xs font-medium">
                   <span className="text-ink">{row.label}</span>

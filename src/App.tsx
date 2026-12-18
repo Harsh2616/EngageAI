@@ -13,6 +13,13 @@ import PrivacyStudio from './PrivacyStudio'
 import AdminStudio from './AdminStudio'
 import LoginStudio, { defaultConsentPrefs, type ConsentPrefs } from './LoginStudio'
 import { defaults, roles, type Preferences, type Role } from './studio-ui'
+import {
+  correctEngagement,
+  fetchEngagement,
+  getActiveStudentId,
+  type CompassState,
+  type EngagementOverviewResponse,
+} from './services/api'
 
 const views = ['Home', 'Companion', 'Classroom', 'Live Lab', 'Teacher', 'Privacy', 'Admin'] as const
 type View = typeof views[number] | 'Login'
@@ -49,6 +56,14 @@ const researchMetrics = [
   { label: 'Moderate', score: '0.68', risk: '22% · Low', hint: 'Fast playback pace', bg: '#38596e', text: '#ffffff' },
   { label: 'Not enough evidence', score: '—', risk: '—', hint: 'Awaiting 10s window', bg: '#505852', text: '#ffffff' },
 ] as const
+const signalToCompass: CompassState[] = ['On Track', 'Stuck but Trying', 'Drifting', 'On Track', 'Needs Check-In']
+const compassToSignal: Record<CompassState, number> = {
+  'On Track': 0,
+  'Deep Focus': 0,
+  'Stuck but Trying': 1,
+  'Drifting': 2,
+  'Needs Check-In': 4,
+}
 const concepts = [
   { time: '02:10', title: 'One marble at a time', signal: 0, note: 'Start by counting the outcomes you want, then divide by the number of equally likely outcomes.' },
   { time: '08:24', title: 'Independent events', signal: 3, note: 'Two events are independent when knowing one happened doesn’t change the probability of the other.' },
@@ -126,11 +141,15 @@ function CompassPlot({ signal, animate }: { signal: number, animate: boolean }) 
   </svg>
 }
 
-function Instrument({ signal, onChange, low, home = false, research = false }: {
-  signal: number, onChange: (n: number) => void, low: boolean, home?: boolean, research?: boolean
+function Instrument({ signal, onChange, low, home = false, research = false, liveMetric }: {
+  signal: number, onChange: (n: number) => void, low: boolean, home?: boolean, research?: boolean,
+  liveMetric?: { label: string; score: string; risk: string } | null
 }) {
   const current = signals[signal]
-  const metric = researchMetrics[signal]
+  const fallbackMetric = researchMetrics[signal]
+  const metric = liveMetric
+    ? { ...fallbackMetric, label: liveMetric.label, score: liveMetric.score, risk: liveMetric.risk }
+    : fallbackMetric
   const stepper = <div className="flex shrink-0 items-center gap-0.5">
     <button className={`grid size-11 place-items-center rounded-lg text-[#e2ece5] hover:bg-[#3b4942] ${focus}`} aria-label="Previous learning state" onClick={() => onChange((signal + 4) % 5)}><ChevronLeft size={18} /></button>
     <span className="text-xs font-mono tabular-nums text-[#d0d9d3]">{String(signal + 1).padStart(2, '0')} / 05</span>
@@ -256,15 +275,32 @@ function Journey({ point, corrections, choose }: { point: number, corrections: R
   </section>
 }
 
-function Companion({ active, deleted, setActive, restart, low, point, signal, corrections, choose, changeSignal, open, reviewed, course, setCourse, shared, setShared, research, setResearch }: {
+function Companion({ active, deleted, setActive, restart, low, point, signal, corrections, choose, changeSignal, open, reviewed, course, setCourse, shared, setShared, research, setResearch, engagement }: {
   active: boolean, deleted: boolean, setActive: (v: boolean) => void, restart: () => void, low: boolean, point: number,
   signal: number, corrections: Record<number, number>, choose: (i: number) => void, changeSignal: (i: number) => void, open: (modal: Modal) => void, reviewed: boolean,
-  course: number, setCourse: (i: number) => void, shared: boolean, setShared: (v: boolean) => void, research: boolean, setResearch: (v: boolean) => void
+  course: number, setCourse: (i: number) => void, shared: boolean, setShared: (v: boolean) => void, research: boolean, setResearch: (v: boolean) => void,
+  engagement: EngagementOverviewResponse | null
 }) {
   const reviewDate = new Date()
   reviewDate.setDate(reviewDate.getDate() + 2)
   const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(reviewDate)
-  const selectedCourse = courses[course]
+  const courseList = engagement?.courses?.length
+    ? engagement.courses.map(c => ({ name: `${c.code} ${c.title}`, done: c.concepts_mastered, total: c.concepts_total, pct: c.mastery_pct }))
+    : [...courses]
+  const selectedCourse = courseList[course] ?? courseList[0]
+  const recapList = engagement?.recap_pack?.length
+    ? engagement.recap_pack.slice(0, 3).map(r => ({ chapter: r.chapter_index, time: r.timestamp_label, title: r.title }))
+    : [1, 2, 3].map(i => ({ chapter: i, time: concepts[i].time, title: concepts[i].title }))
+  const ladderText = engagement?.e1_e5_ladder?.length
+    ? engagement.e1_e5_ladder.map(s => `${s.step.split(' ')[0]} (${s.f1_score.toFixed(2)})`).join(' → ')
+    : 'E1 Playback (0.68 F1) → E2 Checks (0.74) → E3 Gaze (0.79) → E4 Coding Lab (0.82) → E5 Fusion (0.85 F1).'
+  const benchmarkText = engagement?.benchmark_note || 'Calibrated on DAiSEE & OULAD reference splits; live demo uses synthetic/on-device prototype signals.'
+  const storedFieldsText = engagement?.stored_10s_fields?.length
+    ? `${engagement.stored_10s_fields.join(', ')}.`
+    : 'window_id, timestamp, visual_score, playback_score, interaction_score, confidence, occluded_flag.'
+  const liveMetric = engagement && signal === compassToSignal[engagement.compass_state]
+    ? { label: engagement.research_label, score: engagement.continuous_score.toFixed(2), risk: engagement.drop_risk_label }
+    : null
   return <>
     <div className="mb-7 flex flex-wrap items-end justify-between gap-5">
       <div><p className={`${mono} text-sage`}>01 / Student Companion</p><h1 className="mt-2 text-[clamp(2.45rem,5vw,3.5rem)] font-semibold leading-tight tracking-[-0.055em]">Your learning compass.</h1><p className="mt-2 text-muted">{active ? `${selectedCourse.name} · Sample lesson` : 'A private place to pick up where you left off.'}</p></div>
@@ -286,7 +322,7 @@ function Companion({ active, deleted, setActive, restart, low, point, signal, co
       <section aria-label="Cross-Course Record" className={`${panel} flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-4 py-3 sm:px-5`}>
         <div className="flex flex-wrap items-center gap-2">
           <span className={`${mono} mr-1 text-muted`}>Cross-Course Record</span>
-          {courses.map((item, i) => <button key={item.name} type="button" aria-pressed={i === course} onClick={() => setCourse(i)} className={`min-h-11 rounded-full px-3.5 text-sm font-medium transition-colors ${i === course ? 'bg-ink text-white' : 'border border-line bg-[#f8f9f7] text-muted hover:bg-[#eef1ed]'}`}>{item.name}</button>)}
+          {courseList.map((item, i) => <button key={item.name} type="button" aria-pressed={i === course} onClick={() => setCourse(i)} className={`min-h-11 rounded-full px-3.5 text-sm font-medium transition-colors ${i === course ? 'bg-ink text-white' : 'border border-line bg-[#f8f9f7] text-muted hover:bg-[#eef1ed]'}`}>{item.name}</button>)}
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-sm tabular-nums text-ink">{selectedCourse.name} · {selectedCourse.done}/{selectedCourse.total} concepts mastered ({selectedCourse.pct}%)</span>
@@ -298,7 +334,7 @@ function Companion({ active, deleted, setActive, restart, low, point, signal, co
         {shared && <p role="status" className="basis-full border-t border-line pt-2.5 text-sm text-sage">Sharing is previewed only. This record has not been sent anywhere.</p>}
       </section>
       <div className="grid items-stretch gap-5 lg:grid-cols-[minmax(0,1.22fr)_minmax(0,0.78fr)]">
-        <Instrument signal={signal} onChange={changeSignal} low={low} research={research} />
+        <Instrument signal={signal} onChange={changeSignal} low={low} research={research} liveMetric={liveMetric} />
         <section className={`${panel} flex flex-col p-4 sm:p-6`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div><p className={`${mono} text-sage`}>Your next small steps</p><h2 className="mt-1 text-2xl font-semibold tracking-[-0.04em]">Recap Pack</h2></div>
@@ -306,7 +342,7 @@ function Companion({ active, deleted, setActive, restart, low, point, signal, co
           </div>
           <p className="mt-1.5 text-sm text-muted">Go back to the idea, not the whole lesson.</p>
           <div className="mt-4 space-y-1.5">
-            {[1, 2, 3].map(i => <button key={i} className="flex min-h-11 w-full items-center gap-3 rounded-xl border border-line px-3 py-1.5 text-left text-sm font-medium hover:bg-[#f1f5f2]" onClick={() => { choose(i); open({ kind: 'rewatch', index: i }) }}><Play size={15} className="shrink-0 text-sage" /><span className="font-mono tabular-nums text-sage">{concepts[i].time}</span><span className="flex-1">{concepts[i].title}</span><ChevronRight size={15} /></button>)}
+            {recapList.map(item => <button key={item.time} className="flex min-h-11 w-full items-center gap-3 rounded-xl border border-line px-3 py-1.5 text-left text-sm font-medium hover:bg-[#f1f5f2]" onClick={() => { choose(item.chapter); open({ kind: 'rewatch', index: item.chapter }) }}><Play size={15} className="shrink-0 text-sage" /><span className="font-mono tabular-nums text-sage">{item.time}</span><span className="flex-1">{item.title}</span><ChevronRight size={15} /></button>)}
           </div>
           <div className="mt-4 grid grid-cols-2 gap-2">
             {flashcards.map((_, i) => <button key={i} className={`${secondary} justify-start px-2.5 sm:px-3`} onClick={() => open({ kind: 'flashcard', index: i })}><Layers3 size={16} className="shrink-0 text-sage" /> Flashcard {i + 1}</button>)}
@@ -335,15 +371,15 @@ function Companion({ active, deleted, setActive, restart, low, point, signal, co
         <div className="grid gap-4 border-t border-line py-4 text-sm text-muted md:grid-cols-3">
           <div>
             <p className="mb-1 font-semibold text-ink">E1–E5 Experiment Ladder</p>
-            <p>E1 Playback (0.68 F1) → E2 Checks (0.74) → E3 Gaze (0.79) → E4 Coding Lab (0.82) → E5 Fusion (0.85 F1).</p>
+            <p>{ladderText}</p>
           </div>
           <div>
             <p className="mb-1 font-semibold text-ink">Benchmark Honesty</p>
-            <p>Calibrated on DAiSEE &amp; OULAD reference splits; live demo uses synthetic/on-device prototype signals.</p>
+            <p>{benchmarkText}</p>
           </div>
           <div>
             <p className="mb-1 font-semibold text-ink">Stored 10s Window Fields</p>
-            <p className="font-mono text-xs leading-relaxed">window_id, timestamp, visual_score, playback_score, interaction_score, confidence, occluded_flag.</p>
+            <p className="font-mono text-xs leading-relaxed">{storedFieldsText}</p>
           </div>
         </div>
       </details>
@@ -353,13 +389,16 @@ function Companion({ active, deleted, setActive, restart, low, point, signal, co
 
 type Modal = { kind: 'rewatch' | 'flashcard', index: number } | { kind: 'review' | 'receipt' | 'correct' | 'share' | 'delete' }
 
-function SessionDialog({ modal, close, point, signal, correct, remove, review, reviewed }: {
-  modal: Modal, close: () => void, point: number, signal: number, correct: (i: number) => void, remove: () => void, review: () => void, reviewed: boolean
+function SessionDialog({ modal, close, point, signal, correct, remove, review, reviewed, engagement }: {
+  modal: Modal, close: () => void, point: number, signal: number, correct: (i: number) => void, remove: () => void, review: () => void, reviewed: boolean,
+  engagement?: EngagementOverviewResponse | null
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const [flipped, setFlipped] = useState(false)
   const [copyState, setCopyState] = useState('')
   const current = concepts[point]
+  const receipt = engagement?.session_receipt
+  const liveCard = engagement?.recap_pack?.[modal.kind === 'flashcard' ? modal.index : -1]
   useEffect(() => {
     const previous = document.activeElement
     const dialog = ref.current
@@ -373,9 +412,9 @@ function SessionDialog({ modal, close, point, signal, correct, remove, review, r
   return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={event => { event.preventDefault(); close() }} className="fixed inset-0 m-auto max-h-[90dvh] w-[min(calc(100%_-_2rem),32rem)] overflow-auto rounded-[20px] border border-line bg-white p-5 text-ink shadow-2xl backdrop:bg-[#191c1e70] sm:p-7">
     <div className="mb-4 flex items-start justify-between gap-3"><h2 id="dialog-title" className="pt-2 text-2xl font-semibold tracking-[-0.04em]">{titles[modal.kind]}</h2><button className={`${secondary} size-11 shrink-0 px-0`} onClick={close} aria-label="Close dialog"><X size={19} /></button></div>
     {modal.kind === 'rewatch' && <><p className={`${mono} text-sage`}>{concepts[modal.index].time} / Sample lesson</p><h3 className="mt-2 text-lg font-semibold">{concepts[modal.index].title}</h3><p className="mt-2 leading-relaxed text-muted">{concepts[modal.index].note}</p><p className="mt-4 text-sm text-muted">This sample includes lesson notes, not a video recording.</p></>}
-    {modal.kind === 'flashcard' && <><p className="leading-relaxed text-muted">{flashcards[modal.index].q}</p>{flipped && <p role="status" className="mt-4 rounded-xl bg-[#eaf2ed] p-4 text-sage">{flashcards[modal.index].a}</p>}<button className={`${primary} mt-4`} onClick={() => setFlipped(v => !v)} aria-expanded={flipped}><RotateCcw size={16} />{flipped ? 'Hide answer' : 'Reveal answer'}</button></>}
+    {modal.kind === 'flashcard' && <><p className="leading-relaxed text-muted">{liveCard?.flashcard_q ?? flashcards[modal.index].q}</p>{flipped && <p role="status" className="mt-4 rounded-xl bg-[#eaf2ed] p-4 text-sage">{liveCard?.flashcard_a ?? flashcards[modal.index].a}</p>}<button className={`${primary} mt-4`} onClick={() => setFlipped(v => !v)} aria-expanded={flipped}><RotateCcw size={16} />{flipped ? 'Hide answer' : 'Reveal answer'}</button></>}
     {modal.kind === 'review' && <><p className="leading-relaxed text-muted">Come back in two days and try both flashcards without checking the answers. This note only stays open in this tab; no reminder is sent.</p><button className={`${primary} mt-5`} onClick={review}><Check size={17} /> {reviewed ? 'Remove review note' : 'Note my review'}</button></>}
-    {modal.kind === 'receipt' && <dl className="space-y-4 text-sm leading-relaxed text-muted"><div><dt className="font-semibold text-ink">What was collected</dt><dd>Nothing was captured from you. The lesson and signals are sample data; selections and corrections stay in this tab.</dd></div><div><dt className="font-semibold text-ink">What was inferred</dt><dd>{current.title}: {signals[signal].label}. This is a sample estimate, not a grade or a measure of ability.</dd></div><div><dt className="font-semibold text-ink">Who can see it</dt><dd>Only you in this tab. The role switcher doesn’t share your session.</dd></div></dl>}
+    {modal.kind === 'receipt' && <dl className="space-y-4 text-sm leading-relaxed text-muted"><div><dt className="font-semibold text-ink">What was collected</dt><dd>{receipt?.collected ?? 'Nothing was captured from you. The lesson and signals are sample data; selections and corrections stay in this tab.'}</dd></div><div><dt className="font-semibold text-ink">What was inferred</dt><dd>{receipt?.inferred ?? `${current.title}: ${signals[signal].label}. This is a sample estimate, not a grade or a measure of ability.`}</dd></div><div><dt className="font-semibold text-ink">Who can see it</dt><dd>{receipt?.visibility ?? 'Only you in this tab. The role switcher doesn’t share your session.'}</dd></div></dl>}
     {modal.kind === 'correct' && <><p className="mb-4 text-sm text-muted">Choose what better describes your experience at {current.time}. This updates the Compass and Concept Journey for that moment.</p><div className="grid gap-2">{signals.map((s, i) => <button key={s.label} className={`${secondary} justify-start`} aria-pressed={i === signal} onClick={() => correct(i)}><span className="size-2 rounded-full" style={{ background: s.ink }} />{s.label}{i === signal && <Check className="ml-auto" size={16} />}</button>)}</div></>}
     {modal.kind === 'share' && <><label htmlFor="share-note" className="mb-2 block text-sm text-muted">Only this lesson note will be shared. No signals or receipt details are included.</label><textarea id="share-note" className="min-h-28 w-full rounded-xl border border-line p-3 text-sm" readOnly value={`${current.time} · ${current.title}\n${current.note}`} /><button className={`${primary} mt-4`} onClick={async () => { try { await navigator.clipboard.writeText(`${current.time} · ${current.title}\n${current.note}`); setCopyState('Lesson note copied.') } catch { setCopyState('Clipboard unavailable. Select the note above to copy it manually.') } }}><Share2 size={16} /> Copy lesson note</button><p role="status" className="mt-2 text-sm text-muted">{copyState}</p></>}
     {modal.kind === 'delete' && <><p className="text-muted">This clears the sample receipt, your corrections, and your review note from this tab.</p><div className="mt-5 flex flex-wrap gap-2"><button className={secondary} onClick={close}>Cancel</button><button className={`${btn} bg-clay text-white hover:bg-[#7e321a]`} onClick={remove}><Trash2 size={16} /> Delete session</button></div></>}
@@ -402,9 +441,39 @@ export default function App() {
   const [research, setResearch] = useState(false)
   const [consentPrefs, setConsentPrefs] = useState<ConsentPrefs>(defaultConsentPrefs)
   const [endedSessions, setEndedSessions] = useState<string[]>([])
+  const [engagement, setEngagement] = useState<EngagementOverviewResponse | null>(null)
   const main = useRef<HTMLElement>(null)
   const signal = corrections[point] ?? concepts[point].signal
   const changeSignal = (i: number) => setCorrections(values => ({ ...values, [point]: i }))
+
+  useEffect(() => {
+    if (view !== 'Companion') return
+    let ignore = false
+    void fetchEngagement(getActiveStudentId()).then(res => {
+      if (ignore || !res) return
+      setEngagement(res)
+      setShared(res.shared_record)
+    })
+    return () => { ignore = true }
+  }, [view])
+
+  function handleShareRecord(next: boolean) {
+    setShared(next)
+    void correctEngagement(getActiveStudentId(), { share_record: next }).then(res => {
+      if (!res) return
+      setShared(res.shared_record)
+      setEngagement(prev => (prev ? { ...prev, shared_record: res.shared_record } : prev))
+    })
+  }
+
+  function handleCorrectSignal(i: number) {
+    changeSignal(i)
+    const state = signalToCompass[i]
+    void correctEngagement(getActiveStudentId(), { corrected_state: state }).then(res => {
+      if (!res) return
+      setEngagement(prev => (prev ? { ...prev, compass_state: res.compass_state } : prev))
+    })
+  }
   function clearSession() {
     setCorrections({}); setReviewed(false); setDeleted(true); setActive(false); setPoint(2); setShared(false); setModal(null)
   }
@@ -434,7 +503,7 @@ export default function App() {
         <AnimatePresence mode="wait" initial={false}>
           <motion.div key={view} initial={low ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={low ? undefined : { opacity: 0 }} transition={low ? { duration: 0 } : spring}>
             {view === 'Home' ? <Home go={go} preview={preview} setPreview={setPreview} low={low} /> : view === 'Companion' ?
-              <Companion active={active} deleted={deleted} setActive={setActive} restart={() => { setDeleted(false); setActive(true); setPoint(2) }} low={low} point={point} signal={signal} corrections={corrections} choose={setPoint} changeSignal={changeSignal} open={setModal} reviewed={reviewed} course={course} setCourse={setCourse} shared={shared} setShared={setShared} research={research} setResearch={setResearch} /> :
+              <Companion active={active} deleted={deleted} setActive={setActive} restart={() => { setDeleted(false); setActive(true); setPoint(2) }} low={low} point={point} signal={signal} corrections={corrections} choose={setPoint} changeSignal={changeSignal} open={setModal} reviewed={reviewed} course={course} setCourse={setCourse} shared={shared} setShared={handleShareRecord} research={research} setResearch={setResearch} engagement={engagement} /> :
               view === 'Classroom' ? <Classroom broadcast={broadcast} preferences={preferences} retainedTime={retainedTime} saveTime={saveTime} retainedAnswers={retainedAnswers} saveAnswers={saveAnswers} lost={chapter => {
                 setPoint(chapter); setCorrections(values => ({ ...values, [chapter]: 1 })); setDeleted(false); setActive(true)
               }} openLiveLab={() => go('Live Lab')} /> : view === 'Live Lab' ? <LiveLab /> : view === 'Teacher' ? <TeacherStudio broadcast={broadcast} send={() => setBroadcast(value => value + 1)} openAdmin={() => go('Admin')} /> :
@@ -451,7 +520,7 @@ export default function App() {
             <button className="inline-flex min-h-11 items-center gap-2 rounded-lg px-1 font-medium hover:text-sage" onClick={() => go('Home')}><ArrowLeft size={15} /> Back to home</button>}
         </div>
       </footer>
-      {modal && <SessionDialog modal={modal} close={() => setModal(null)} point={point} signal={signal} correct={i => { changeSignal(i); setModal(null) }} remove={() => { clearSession(); requestAnimationFrame(() => main.current?.focus()) }} review={() => setReviewed(v => !v)} reviewed={reviewed} />}
+      {modal && <SessionDialog modal={modal} close={() => setModal(null)} point={point} signal={signal} correct={i => { handleCorrectSignal(i); setModal(null) }} remove={() => { clearSession(); requestAnimationFrame(() => main.current?.focus()) }} review={() => setReviewed(v => !v)} reviewed={reviewed} engagement={engagement} />}
     </div>}
   </MotionConfig>
 }

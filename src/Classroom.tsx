@@ -9,6 +9,10 @@ import {
   button, chapterAt, chapters, clay, clock, dark, Dialog, duration,
   mono, PageHeading, panel, soft, spring, Toggle, type Preferences,
 } from './studio-ui'
+import {
+  fetchActivePoll, getActiveStudentId, ingestWindow, respondToPoll,
+  subscribeToLectureStream, type PollOut,
+} from './services/api'
 
 const classModes = ['Recorded', 'Live Class', 'Coding Lab'] as const
 type ClassMode = typeof classModes[number]
@@ -95,8 +99,9 @@ function Camera({ on, change }: { on: boolean, change: (next: boolean) => void }
   </div> : null
 }
 
-function CheckRail({ answers, setAnswers, broadcast, revision }: {
-  answers: LessonAnswers, setAnswers: (v: LessonAnswers) => void, broadcast: number, revision: number
+function CheckRail({ answers, setAnswers, broadcast, revision, activePoll, onRespondPoll }: {
+  answers: LessonAnswers, setAnswers: (v: LessonAnswers) => void, broadcast: number, revision: number,
+  activePoll: PollOut | null, onRespondPoll: (choice: string, confidence: number) => void
 }) {
   const [tab, setTab] = useState(0)
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([])
@@ -121,14 +126,14 @@ function CheckRail({ answers, setAnswers, broadcast, revision }: {
       }} onClick={() => setTab(i)} className="relative isolate min-h-11 rounded-full px-2 text-sm font-semibold text-ink">{tab === i && <motion.span layoutId="classroom-tab" transition={spring} className="absolute inset-0 -z-10 rounded-full border border-line bg-white shadow-sm" />}{label}</button>)}
     </div>
     {tab === 0 ? <section role="tabpanel" id="class-pane-0" aria-labelledby="class-tab-0">
-      {broadcast > seen && <div className="mt-4 rounded-xl bg-[#eaf2ed] p-3 text-sm text-sage"><p className="font-semibold">Class check from Teacher Studio</p><p>This sample check is ready below.</p><button type="button" className="min-h-11 underline underline-offset-2" onClick={() => setSeen(broadcast)}>Got it</button></div>}
+      {broadcast > seen && <div className="mt-4 rounded-xl bg-[#eaf2ed] p-3 text-sm text-sage"><p className="font-semibold">Class check from Teacher Studio</p><p>{activePoll ? activePoll.question : 'This sample check is ready below.'}</p><button type="button" className="min-h-11 underline underline-offset-2" onClick={() => setSeen(broadcast)}>Got it</button></div>}
       <div className="mt-5 flex items-center gap-2 text-sage"><Clock3 size={16}/><span className={mono}>A quick pause</span></div>
       <h2 className="mt-2 text-lg font-semibold leading-snug tracking-[-0.025em]">You know the marble is green. Which group do you count?</h2>
       <fieldset className="mt-3 grid gap-1.5"><legend className="sr-only">Choose an answer</legend>{choices.map((choice, i) => <label key={choice} className={`flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-sm ${answers.choice === i ? 'border-sage bg-[#edf4ef] text-sage' : 'border-line hover:bg-[#f4f6f3]'}`}><input name="marble-choice" type="radio" checked={answers.choice === i} className="size-4 accent-sage" onChange={() => setAnswers({ ...answers, choice: i, checked: false })}/>{choice}</label>)}</fieldset>
       <fieldset className="mt-4"><legend className="text-sm font-semibold">How sure are you?</legend><div className="mt-2 grid grid-cols-4 gap-1.5">
         {[1, 2, 3, 4].map(n => <button key={n} type="button" className={`${button} px-1 font-mono ${answers.confidence !== null && n <= answers.confidence ? 'bg-sage text-white' : 'bg-[#edf1ed] text-sage hover:bg-[#e0eae1]'}`} aria-label={`Confidence ${n} of 4`} aria-pressed={answers.confidence === n} onClick={() => setAnswers({ ...answers, confidence: n })}>{n}</button>)}
       </div><div className="mt-1.5 flex justify-between text-sm text-muted"><span>Guessing</span><span>Very sure</span></div></fieldset>
-      <button type="button" disabled={answers.choice === null} onClick={() => setAnswers({ ...answers, checked: true })} className={`${dark} mt-3 w-full disabled:opacity-50`}>Check my answer <ArrowRight size={16}/></button>
+      <button type="button" disabled={answers.choice === null} onClick={() => { setAnswers({ ...answers, checked: true }); if (answers.choice !== null) onRespondPoll(choices[answers.choice] ?? choices[0], answers.confidence ?? 3) }} className={`${dark} mt-3 w-full disabled:opacity-50`}>Check my answer <ArrowRight size={16}/></button>
       {answers.checked && <p role="status" className="mt-3 text-sm text-sage">{answers.choice === 1 ? 'That’s it. The clue narrows the group to green marbles.' : 'Try counting only the green marbles. The clue rules out the other colors.'}</p>}
       <form onSubmit={event => {
         event.preventDefault()
@@ -278,6 +283,8 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
   const [codeRuns, setCodeRuns] = useState(3)
   const [codePassed, setCodePassed] = useState(false)
   const [codeFeedback, setCodeFeedback] = useState('')
+  const [activePoll, setActivePoll] = useState<PollOut | null>(null)
+  const [livePollPush, setLivePollPush] = useState(0)
 
   const [time, setTime] = useState(retainedTime ?? 872)
   const [playing, setPlaying] = useState(false)
@@ -296,6 +303,51 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
   const chapter = chapterAt(time), current = chapters[chapter]
   const left = Math.max(0, Math.ceil((breakUntil - now) / 1000))
   const liveSecondsLeft = livePollAnswer ? 0 : 14
+  const liveQuestion = activePoll?.question ?? 'You know the marble is green. Which group do you count?'
+  const liveOptions = activePoll?.options?.length ? activePoll.options : [...livePollOptions]
+
+  useEffect(() => {
+    let ignore = false
+    void fetchActivePoll('lec-cs204-12').then(poll => {
+      if (ignore || !poll) return
+      setActivePoll(poll)
+      setLivePollPush(c => c + 1)
+    })
+    const unsubscribe = subscribeToLectureStream('lec-cs204-12', {
+      onPollBroadcast: poll => {
+        setActivePoll(poll)
+        setLivePollAnswer('')
+        setLivePollPush(c => c + 1)
+      },
+    })
+    return () => {
+      ignore = true
+      unsubscribe()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (mode === 'Coding Lab') return
+    if (mode === 'Recorded' && !playing && !synthetic) return
+    if (mode === 'Live Class' && !pip && !synthetic) return
+
+    const id = window.setInterval(() => {
+      const camActive = mode === 'Recorded' ? camera && !synthetic : pip && !covered && !synthetic
+      void ingestWindow({
+        student_id: getActiveStudentId(),
+        lecture_id: 'lec-cs204-12',
+        chapter_index: chapter,
+        mode,
+        visual_score: camActive ? 0.82 : null,
+        playback_score: mode === 'Recorded' ? (playing ? 0.86 : 0.75) : 0.84,
+        interaction_score: answers.checked || livePollAnswer ? 0.90 : 0.76,
+        camera_active: camActive,
+        occluded_flag: mode === 'Live Class' && covered,
+      })
+    }, 10000)
+
+    return () => window.clearInterval(id)
+  }, [mode, playing, synthetic, camera, pip, covered, chapter, answers.checked, livePollAnswer])
 
   useEffect(() => {
     if (!playing || mode !== 'Recorded') return
@@ -336,6 +388,27 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
     setReason('Let’s find the way back.')
     setHelp(null)
     setExpanded(true)
+    void ingestWindow({
+      student_id: getActiveStudentId(),
+      lecture_id: 'lec-cs204-12',
+      chapter_index: targetChapter,
+      mode,
+      visual_score: null,
+      playback_score: 0.40,
+      interaction_score: 0.72,
+      camera_active: false,
+      i_am_lost: true,
+      consented_support: true,
+      support_note: `Requested help at ${chapters[targetChapter]?.short ?? 'lesson step'}`,
+    })
+  }
+  function handleRespondPoll(choice: string, confidence: number) {
+    if (!activePoll) return
+    void respondToPoll(activePoll.id, {
+      student_id: getActiveStudentId(),
+      choice,
+      confidence,
+    })
   }
   function openLabView() {
     if (openLiveLab) { openLiveLab(); return }
@@ -458,7 +531,7 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
             {chapters.map((c, i) => <button type="button" key={c.at} aria-pressed={i === chapter} className={`${button} grow justify-start gap-1.5 px-2 ${i === chapter ? 'bg-[#eaf2ed] text-sage' : 'text-muted hover:bg-[#f1f4f0]'}`} onClick={() => seek(c.at)}><span className="font-mono text-xs tabular-nums">{clock(c.at)}</span>{c.short}</button>)}
           </section>
         </div>
-        <CheckRail broadcast={broadcast} revision={revision} answers={answers} setAnswers={v => { setAnswers(v); if (preferences.answers) saveAnswers(v) }} />
+        <CheckRail broadcast={broadcast + livePollPush} revision={revision} answers={answers} setAnswers={v => { setAnswers(v); if (preferences.answers) saveAnswers(v) }} activePoll={activePoll} onRespondPoll={handleRespondPoll} />
       </div>
     )}
 
@@ -523,20 +596,23 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
                 <div>
                   <p className={`${mono} text-[#825100]`}>
                     Live 20s Check · {livePollAnswer ? 'Answered' : `${liveSecondsLeft}s left`}
-                    {broadcast > 0 && ' · Teacher push'}
+                    {(broadcast > 0 || activePoll !== null) && ' · Teacher push'}
                   </p>
                   <p className="mt-1 text-base font-semibold text-ink">
-                    You know the marble is green. Which group do you count?
+                    {liveQuestion}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {livePollOptions.map((option, i) => (
+                  {liveOptions.map((option, i) => (
                     <button
                       key={option}
                       type="button"
                       aria-pressed={livePollAnswer === option}
                       disabled={!!livePollAnswer}
-                      onClick={() => setLivePollAnswer(option)}
+                      onClick={() => {
+                        setLivePollAnswer(option)
+                        handleRespondPoll(option, 4)
+                      }}
                       className={`${i === 0 ? dark : soft} min-h-10 text-xs disabled:opacity-60`}
                     >
                       {option}
@@ -638,12 +714,25 @@ export default function Classroom({ broadcast, preferences, retainedTime, saveTi
           <form
             onSubmit={event => {
               event.preventDefault()
-              setCodeRuns(r => r + 1)
+              const nextRuns = codeRuns + 1
+              setCodeRuns(nextRuns)
               const ok = Number(codeAnswer.trim()) === 5
               setCodePassed(ok)
               setCodeFeedback(ok
                 ? 'Correct. Conditioning narrows the denominator to the 5 green marbles.'
                 : 'Try again: how many green marbles are in the sample bag?')
+              void ingestWindow({
+                student_id: getActiveStudentId(),
+                lecture_id: 'lec-cs204-12',
+                chapter_index: 2,
+                mode: 'Coding Lab',
+                visual_score: null,
+                playback_score: ok ? 0.85 : 0.62,
+                interaction_score: ok ? 0.92 : 0.70,
+                camera_active: false,
+                coding_runs: nextRuns,
+                coding_errors: ok ? 0 : 2,
+              })
             }}
             className="flex flex-wrap items-end gap-3 border-t border-[#3b4341] pt-4"
           >
