@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   ArrowRight, ArrowUpRight, BookOpen, Captions, Check, ChevronDown, CircleHelp,
-  Clock3, Code2, Flag, HelpCircle, Lightbulb, MonitorPlay, Pause, Play,
-  RotateCcw, ShieldCheck, User, Video, VideoOff,
+  Clock3, Flag, HelpCircle, Lightbulb, MonitorPlay, Pause, Play,
+  RotateCcw, ShieldCheck, User, Video, VideoOff, WifiOff,
 } from 'lucide-react'
+import { CodingSandbox } from './components/CodingSandbox'
+import { useTelemetryBuffer } from './hooks/useTelemetryBuffer'
 import {
   button, chapterAt, chapters, clay, clock, dark, Dialog, duration,
   mono, PageHeading, panel, soft, spring, Toggle, type Preferences,
 } from './studio-ui'
 import {
-  fetchActivePoll, fetchLectureDetails, getActiveStudentId, ingestWindow, respondToPoll,
+  evaluateTeachBack,
+  fetchActivePoll, fetchLectureDetails, getActiveStudentId, respondToPoll,
   subscribeToLectureStream, type LectureOut, type PollOut,
 } from './services/api'
 
@@ -99,22 +103,67 @@ function Camera({ on, change }: { on: boolean, change: (next: boolean) => void }
   </div> : null
 }
 
-function CheckRail({ answers, setAnswers, broadcast, revision, activePoll, onRespondPoll }: {
-  answers: LessonAnswers, setAnswers: (v: LessonAnswers) => void, broadcast: number, revision: number,
-  activePoll: PollOut | null, onRespondPoll: (choice: string, confidence: number) => void
+function CheckRail({
+  answers,
+  setAnswers,
+  broadcast,
+  revision,
+  activePoll,
+  onRespondPoll,
+  lectureId,
+  chapterIndex,
+  conceptId,
+  onRecordAttempt,
+  onRecordQuestion,
+}: {
+  answers: LessonAnswers
+  setAnswers: (v: LessonAnswers) => void
+  broadcast: number
+  revision: number
+  activePoll: PollOut | null
+  onRespondPoll: (choice: string, confidence: number) => void
+  lectureId: string
+  chapterIndex: number
+  conceptId: string
+  onRecordAttempt: (confidence: number | null, latencyMs: number) => void
+  onRecordQuestion: () => void
 }) {
   const [tab, setTab] = useState(0)
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([])
+  const checkShownAtRef = useRef<number>(Date.now())
   const [follow, setFollow] = useState('')
+  const [teachMeta, setTeachMeta] = useState<{ depthLabel: string; score: number } | null>(null)
   const [ask, setAsk] = useState('')
   const [qa, setQa] = useState<{ q: string, a: string } | null>(null)
   const [seen, setSeen] = useState(0)
-  useEffect(() => { if (revision) setTab(0) }, [revision])
+  useEffect(() => {
+    if (revision) setTab(0)
+    checkShownAtRef.current = Date.now()
+  }, [revision, activePoll?.id])
   function answer(question: string) {
     const q = question.trim()
     if (!q) return
+    onRecordQuestion()
     setQa({ q, a: /tree|branch/i.test(q) ? chapters[3].en : /independ|replace|back/i.test(q) ? chapters[1].en : /why|green|strip|conditional|example|chance|probab|marble|count/i.test(q) ? worked : 'The lesson notes don’t answer that directly. Try asking about independent events, counting green marbles, or tree diagrams.' })
     setAsk('')
+  }
+  async function handleTeachBackSubmit(event: React.FormEvent) {
+    event.preventDefault()
+    const text = answers.teach.trim()
+    if (!text) return
+    const res = await evaluateTeachBack({
+      lecture_id: lectureId,
+      chapter_index: chapterIndex,
+      concept_id: conceptId,
+      explanation: text,
+    }).catch(() => null)
+    if (res) {
+      setTeachMeta({ depthLabel: res.depth_label, score: res.teach_back_score })
+      setFollow(res.feedback)
+    } else {
+      setTeachMeta(null)
+      setFollow(/green|group|possible|outcome/i.test(text) ? 'You’ve named the smaller group. How would you explain why the other marbles no longer count?' : 'Try starting with the clue. Which outcomes does it leave in the bag?')
+    }
   }
   return <aside className={`${panel} min-w-0 self-start p-4 sm:p-5`} id="classroom-check">
     <div role="tablist" aria-label="Learning tools" className="grid grid-cols-[1.13fr_1fr] gap-0.5 rounded-full bg-[#edf1ed] p-1">
@@ -133,16 +182,22 @@ function CheckRail({ answers, setAnswers, broadcast, revision, activePoll, onRes
       <fieldset className="mt-4"><legend className="text-sm font-semibold">How sure are you?</legend><div className="mt-2 grid grid-cols-4 gap-1.5">
         {[1, 2, 3, 4].map(n => <button key={n} type="button" className={`${button} px-1 font-mono ${answers.confidence !== null && n <= answers.confidence ? 'bg-sage text-white' : 'bg-[#edf1ed] text-sage hover:bg-[#e0eae1]'}`} aria-label={`Confidence ${n} of 4`} aria-pressed={answers.confidence === n} onClick={() => setAnswers({ ...answers, confidence: n })}>{n}</button>)}
       </div><div className="mt-1.5 flex justify-between text-sm text-muted"><span>Guessing</span><span>Very sure</span></div></fieldset>
-      <button type="button" disabled={answers.choice === null} onClick={() => { setAnswers({ ...answers, checked: true }); if (answers.choice !== null) onRespondPoll(choices[answers.choice] ?? choices[0], answers.confidence ?? 3) }} className={`${dark} mt-3 w-full disabled:opacity-50`}>Check my answer <ArrowRight size={16}/></button>
+      <button type="button" disabled={answers.choice === null} onClick={() => { setAnswers({ ...answers, checked: true }); if (answers.choice !== null) { onRecordAttempt(answers.confidence, Date.now() - checkShownAtRef.current); onRespondPoll(choices[answers.choice] ?? choices[0], answers.confidence ?? 3) } }} className={`${dark} mt-3 w-full disabled:opacity-50`}>Check my answer <ArrowRight size={16}/></button>
       {answers.checked && <p role="status" className="mt-3 text-sm text-sage">{answers.choice === 1 ? 'That’s it. The clue narrows the group to green marbles.' : 'Try counting only the green marbles. The clue rules out the other colors.'}</p>}
-      <form onSubmit={event => {
-        event.preventDefault()
-        if (answers.teach.trim()) setFollow(/green|group|possible|outcome/i.test(answers.teach) ? 'You’ve named the smaller group. How would you explain why the other marbles no longer count?' : 'Try starting with the clue. Which outcomes does it leave in the bag?')
-      }} className="mt-5 border-t border-line pt-4">
+      <form onSubmit={event => { void handleTeachBackSubmit(event) }} className="mt-5 border-t border-line pt-4">
         <label htmlFor="teach-back" className="text-sm font-semibold">Teach it back</label>
-        <textarea id="teach-back" rows={2} maxLength={400} value={answers.teach} onChange={event => { setAnswers({ ...answers, teach: event.target.value }); setFollow('') }} placeholder="In your own words, what changed?" className="mt-2 block w-full resize-y rounded-xl border border-line p-3 text-sm placeholder:text-muted" />
-        <button type="submit" disabled={!answers.teach.trim()} className={`${soft} mt-2 w-full disabled:opacity-50`}>Get a follow-up</button>
-        {follow && <p role="status" className="mt-3 rounded-xl bg-[#eaf2ed] p-3 text-sm text-sage">{follow}</p>}
+        <textarea id="teach-back" rows={2} maxLength={400} value={answers.teach} onChange={event => { setAnswers({ ...answers, teach: event.target.value }); setFollow(''); setTeachMeta(null) }} placeholder="In your own words, what changed?" className="mt-2 block w-full resize-y rounded-xl border border-line p-3 text-sm placeholder:text-muted" />
+        <button type="submit" disabled={!answers.teach.trim()} className={`${soft} mt-2 w-full disabled:opacity-50`}>Evaluate explanation</button>
+        {follow && (
+          <div role="status" className="mt-3 rounded-xl bg-[#eaf2ed] p-3 text-sm text-sage">
+            {teachMeta && (
+              <p className="mb-1 font-mono text-xs font-semibold uppercase">
+                Depth: {teachMeta.depthLabel} · {Math.round(teachMeta.score * 100)}%
+              </p>
+            )}
+            <p>{follow}</p>
+          </div>
+        )}
       </form>
     </section> : <section role="tabpanel" id="class-pane-1" aria-labelledby="class-tab-1" className="pt-5">
       <div className="flex items-center gap-2 text-sage"><CircleHelp size={17}/><span className={mono}>Private lesson notes</span></div>
@@ -158,19 +213,38 @@ function CheckRail({ answers, setAnswers, broadcast, revision, activePoll, onRes
   </aside>
 }
 
-function SmartHelpNudge({ expanded, onToggle, reason, snoozed, onSnooze, help, chooseHelp, chapterEn, left, onResumeBreak, centered = true }: {
+function SmartHelpNudge({
+  expanded,
+  onToggle,
+  reason,
+  snoozed,
+  now,
+  onSnooze,
+  help,
+  chooseHelp,
+  chapterEn,
+  left,
+  onResumeBreak,
+  recoveryChoice,
+  onAnswerRecovery,
+  centered = true,
+}: {
   expanded: boolean
   onToggle: () => void
   reason: string
   snoozed: number
+  now: number
   onSnooze: () => void
   help: Help | null
   chooseHelp: (kind: Help) => void
   chapterEn: string
   left: number
   onResumeBreak: () => void
+  recoveryChoice: number | null
+  onAnswerRecovery: (choiceIndex: number, ok: boolean) => void
   centered?: boolean
 }) {
+  const isSnoozed = now < snoozed
   return (
     <motion.section
       layout
@@ -186,7 +260,7 @@ function SmartHelpNudge({ expanded, onToggle, reason, snoozed, onSnooze, help, c
         className={`flex min-h-11 w-full flex-wrap items-center gap-2 rounded-full px-4 py-2 text-left text-sm font-semibold ${expanded ? 'px-1' : 'hover:bg-[#303b35]'}`}
       >
         <Lightbulb size={18} className="text-[#bce5cc]" />
-        {expanded ? reason : Date.now() < snoozed ? 'Help snoozed' : 'Help is here when you need it'}
+        {expanded ? reason : isSnoozed ? 'Help snoozed' : 'Help is here when you need it'}
         <ChevronDown size={16} className={`ml-auto transition-transform ${expanded ? 'rotate-180' : ''}`} />
       </button>
       <AnimatePresence initial={false}>
@@ -209,16 +283,53 @@ function SmartHelpNudge({ expanded, onToggle, reason, snoozed, onSnooze, help, c
                 className={`${button} text-[#c9dbd0] underline underline-offset-4`}
                 onClick={onSnooze}
               >
-                Snooze
+                Snooze 2m
               </button>
             </div>
             {help && (
-              <div role={help === '2m Break' ? undefined : 'status'} className="mt-3 rounded-xl bg-[#2b3730] p-3 text-sm leading-relaxed text-[#e1eee5]">
+              <div role={help === '2m Break' ? undefined : 'status'} className="mt-3 space-y-3 rounded-xl bg-[#2b3730] p-3 text-sm leading-relaxed text-[#e1eee5]">
                 {help === 'Worked Example' ? worked : help === 'Quick Hint' ? hint : help === '60s Recap' ? `${chapterEn} Before counting, say what you know, cross out outcomes that don’t fit, and count only the outcomes still possible.` : (
                   <div className="flex flex-wrap items-center gap-3">
                     <span className="font-mono tabular-nums" aria-label="Time remaining">{clock(left)}</span>
                     <span>{left ? 'Take a breath. The lesson is paused.' : 'Ready when you are.'}</span>
                     <button type="button" className={`${button} bg-white text-ink`} onClick={onResumeBreak}>Resume lesson</button>
+                  </div>
+                )}
+
+                {help !== '2m Break' && (
+                  <div className="border-t border-[#425248] pt-2.5">
+                    <p className="text-xs font-semibold text-[#bce5cc]">
+                      Did that click? Try this quick 15s transfer check:
+                    </p>
+                    <p className="mt-1 text-xs text-[#e1eee5]">
+                      A bag has 4 red and 6 green marbles (2 green are striped). Given the marble is green, what is P(striped | green)?
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {(['2 / 6 (only green count)', '2 / 10 (all marbles)'] as const).map((label, idx) => (
+                        <button
+                          key={label}
+                          type="button"
+                          aria-pressed={recoveryChoice === idx}
+                          onClick={() => onAnswerRecovery(idx, idx === 0)}
+                          className={`${button} min-h-9 border px-3 py-1 text-xs ${
+                            recoveryChoice === idx
+                              ? idx === 0
+                                ? 'border-[#bce5cc] bg-[#eaf3ec] text-ink'
+                                : 'border-[#efad95] bg-[#fcece7] text-clay'
+                              : 'border-[#5a6c60] text-white hover:bg-[#334139]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    {recoveryChoice !== null && (
+                      <p role="status" className="mt-2 text-xs text-[#bce5cc]">
+                        {recoveryChoice === 0
+                          ? 'Recovered! Only the 6 green marbles remain in the denominator.'
+                          : 'Close — once you know it is green, cross out the 4 red marbles first.'}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -272,6 +383,7 @@ export default function Classroom({
   openSidecar,
   lectureId = 'lec-cs204-12',
   researchMode = false,
+  videoUrl,
 }: {
   broadcast: number
   preferences: Preferences
@@ -284,8 +396,20 @@ export default function Classroom({
   openSidecar?: (id: string) => void
   lectureId?: string
   researchMode?: boolean
+  videoUrl?: string
 }) {
-  const [mode, setMode] = useState<ClassMode>('Recorded')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const initialMode = (() => {
+    const q = searchParams.get('mode')
+    if (q === 'Recorded' || q === 'Live Class' || q === 'Coding Lab') return q
+    if (typeof window !== 'undefined') {
+      const saved = window.sessionStorage.getItem('engageai_classroom_mode')
+      if (saved === 'Recorded' || saved === 'Live Class' || saved === 'Coding Lab') return saved
+    }
+    return 'Recorded'
+  })()
+
+  const [mode, setMode] = useState<ClassMode>(initialMode)
   const [synthetic, setSynthetic] = useState(false)
   const [pip, setPip] = useState(true)
   const [covered, setCovered] = useState(false)
@@ -294,13 +418,14 @@ export default function Classroom({
   const [sidecarOpen, setSidecarOpen] = useState(false)
   const [platform, setPlatform] = useState<typeof callPlatforms[number]>('Google Meet')
   const [labNotice, setLabNotice] = useState('')
-  const [codeAnswer, setCodeAnswer] = useState('')
-  const [codeRuns, setCodeRuns] = useState(3)
+  const [codeRuns, setCodeRuns] = useState(0)
   const [codePassed, setCodePassed] = useState(false)
-  const [codeFeedback, setCodeFeedback] = useState('')
+  const [codeErrorCount, setCodeErrorCount] = useState(0)
+  const [recoveryChoice, setRecoveryChoice] = useState<number | null>(null)
   const [lectureMeta, setLectureMeta] = useState<LectureOut | null>(null)
   const [activePoll, setActivePoll] = useState<PollOut | null>(null)
   const [livePollPush, setLivePollPush] = useState(0)
+  const htmlVideoRef = useRef<HTMLVideoElement>(null)
 
   const [time, setTime] = useState(retainedTime ?? 872)
   const [playing, setPlaying] = useState(false)
@@ -322,6 +447,22 @@ export default function Classroom({
   const liveQuestion = activePoll?.question ?? 'You know the marble is green. Which group do you count?'
   const liveOptions = activePoll?.options?.length ? activePoll.options : [...livePollOptions]
 
+  const camActive = mode === 'Recorded' ? camera && !synthetic : mode === 'Live Class' && pip && !covered && !synthetic
+  const telemetryEnabled =
+    (mode === 'Recorded' && (playing || synthetic)) ||
+    (mode === 'Live Class' && (pip || synthetic))
+
+  const telemetry = useTelemetryBuffer({
+    lectureId,
+    chapterIndex: chapter,
+    conceptId: current.short,
+    mode,
+    enabled: telemetryEnabled,
+    isPlaying: playing && mode === 'Recorded',
+    cameraActive: camActive,
+    occludedFlag: mode === 'Live Class' && covered,
+  })
+
   useEffect(() => {
     if (!researchMode) {
       setSynthetic(false)
@@ -337,6 +478,10 @@ export default function Classroom({
     void fetchActivePoll(lectureId).then(poll => {
       if (ignore || !poll) return
       setActivePoll(poll)
+      if (typeof window !== 'undefined') {
+        const storedAns = window.sessionStorage.getItem(`engageai_poll_answer_${lectureId}_${poll.id}`)
+        if (storedAns) setLivePollAnswer(storedAns)
+      }
       setLivePollPush(c => c + 1)
     }).catch(() => null)
     const unsubscribe = subscribeToLectureStream(lectureId, {
@@ -353,55 +498,58 @@ export default function Classroom({
   }, [lectureId])
 
   useEffect(() => {
-    if (mode === 'Coding Lab') return
-    if (mode === 'Recorded' && !playing && !synthetic) return
-    if (mode === 'Live Class' && !pip && !synthetic) return
-
-    const id = window.setInterval(() => {
-      const camActive = mode === 'Recorded' ? camera && !synthetic : pip && !covered && !synthetic
-      void ingestWindow({
-        student_id: getActiveStudentId(),
-        lecture_id: lectureId,
-        chapter_index: chapter,
-        mode,
-        visual_score: camActive ? 0.82 : null,
-        playback_score: mode === 'Recorded' ? (playing ? 0.86 : 0.75) : 0.84,
-        interaction_score: answers.checked || livePollAnswer ? 0.90 : 0.76,
-        camera_active: camActive,
-        occluded_flag: mode === 'Live Class' && covered,
-      }).catch(() => null)
-    }, 10000)
-
-    return () => window.clearInterval(id)
-  }, [lectureId, mode, playing, synthetic, camera, pip, covered, chapter, answers.checked, livePollAnswer])
-
-  useEffect(() => {
-    if (!playing || mode !== 'Recorded') return
+    if (!playing || mode !== 'Recorded' || videoUrl) return
     const timer = window.setInterval(() => setTime(t => Math.min(duration, t + 1)), 1000)
     return () => window.clearInterval(timer)
-  }, [playing, mode])
+  }, [playing, mode, videoUrl])
   useEffect(() => {
+    telemetry.setVideoPosition(time)
     if (time >= duration) setPlaying(false)
     if (preferences.remember) saveTime(time)
-  }, [time, preferences.remember, saveTime])
+  }, [time, preferences.remember, saveTime, telemetry])
   useEffect(() => {
     if (!breakUntil) return
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [breakUntil])
+  useEffect(() => {
+    if (!snoozed) return
+    const remainingMs = snoozed - Date.now()
+    if (remainingMs <= 0) {
+      setNow(Date.now())
+      return
+    }
+    const timer = window.setTimeout(() => setNow(Date.now()), remainingMs + 50)
+    return () => window.clearTimeout(timer)
+  }, [snoozed])
 
   function seek(value: number, count = true) {
     const next = Math.max(0, Math.min(duration, value))
+    telemetry.recordSeek(time, next)
+    if (htmlVideoRef.current && videoUrl) {
+      htmlVideoRef.current.currentTime = next
+    }
     if (count && next < time) {
       const nextRewinds = rewinds + 1
       setRewinds(nextRewinds)
-      if (nextRewinds >= 2 && Date.now() >= snoozed) { setReason('Rewound twice—want a hand?'); setExpanded(true); setHelp(null) }
+      if (nextRewinds >= 2 && Date.now() >= snoozed) { setReason('Rewound twice—want a hand?'); setExpanded(true); setHelp(null); setRecoveryChoice(null) }
     }
     setTime(next)
   }
   function chooseHelp(kind: Help) {
-    setHelp(kind); setPlaying(false)
+    setHelp(kind); setPlaying(false); setRecoveryChoice(null)
+    telemetry.recordHelp(kind === 'Quick Hint')
     if (kind === '2m Break') { const stamp = Date.now(); setNow(stamp); setBreakUntil(stamp + 120000) }
+  }
+  function handleAnswerRecovery(choiceIndex: number, ok: boolean) {
+    setRecoveryChoice(choiceIndex)
+    telemetry.recordRecovery(ok)
+    void telemetry.flushWindow({
+      recovered: ok,
+      help_requests: 1,
+      hints_used: help === 'Quick Hint' ? 1 : 0,
+      video_position_sec: time,
+    })
   }
   function jumpToCheck() {
     setRevision(v => v + 1)
@@ -413,24 +561,21 @@ export default function Classroom({
     setLiveLostChapters(prev => ({ ...prev, [targetChapter]: (prev[targetChapter] ?? 0) + 1 }))
     setReason('Let’s find the way back.')
     setHelp(null)
+    setRecoveryChoice(null)
     setExpanded(true)
-    void ingestWindow({
-      student_id: getActiveStudentId(),
-      lecture_id: lectureId,
+    void telemetry.flushWindow({
       chapter_index: targetChapter,
       concept_id: chapters[targetChapter]?.short,
-      mode,
-      visual_score: null,
-      playback_score: 0.40,
-      interaction_score: 0.72,
-      camera_active: false,
-      occluded_flag: false,
       i_am_lost: true,
+      video_position_sec: time,
       consented_support: true,
       support_note: `Requested help at ${chapters[targetChapter]?.short ?? 'lesson step'}`,
-    }).catch(() => null)
+    })
   }
   function handleRespondPoll(choice: string, confidence: number) {
+    if (activePoll && typeof window !== 'undefined') {
+      window.sessionStorage.setItem(`engageai_poll_answer_${lectureId}_${activePoll.id}`, choice)
+    }
     if (!activePoll) return
     void respondToPoll(activePoll.id, {
       student_id: getActiveStudentId(),
@@ -446,8 +591,16 @@ export default function Classroom({
   }
   function switchMode(next: ClassMode) {
     setMode(next)
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.setItem('engageai_classroom_mode', next)
+    }
+    setSearchParams(prev => {
+      const copy = new URLSearchParams(prev)
+      copy.set('mode', next)
+      return copy
+    }, { replace: true })
     if (next === 'Coding Lab') {
-      setReason('3 consecutive runs with an error — want a quick hint?')
+      setReason('Run tests in the sandbox — help is ready if an error repeats.')
     } else if (next === 'Recorded') {
       setReason('Rewound twice—want a hand?')
     }
@@ -485,6 +638,15 @@ export default function Classroom({
               {synthetic ? 'Exit Synthetic Demo' : 'Switch to Synthetic Demo'}
             </button>
           )}
+          {telemetry.bufferedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => void telemetry.flushOfflineQueue()}
+              className="inline-flex min-h-11 items-center gap-2 rounded-full border border-[#e3c794] bg-[#fdf2e2] px-3 py-2 text-xs font-semibold text-[#825100] hover:bg-[#fae8cc]"
+            >
+              <WifiOff size={14} /> {telemetry.bufferedCount} window{telemetry.bufferedCount === 1 ? '' : 's'} buffered locally
+            </button>
+          )}
           <span className="inline-flex min-h-11 items-center gap-2 rounded-full border border-[#d8e6da] bg-[#edf4ee] px-3 py-2 text-sm font-medium text-sage">
             <ShieldCheck size={16}/> Private study
           </span>
@@ -512,7 +674,25 @@ export default function Classroom({
         <div className="min-w-0 space-y-3">
           <section className="overflow-hidden rounded-[23px] border border-[#353d3b] bg-ink p-2 text-white shadow-[0_18px_38px_-25px_#191c1e85] sm:p-3" aria-label="Lecture player">
             <div className="relative isolate aspect-video overflow-hidden rounded-[15px] border border-[#46524c]">
-              <LessonArt chapter={chapter} time={time} />
+              {videoUrl ? (
+                <video
+                  ref={htmlVideoRef}
+                  src={videoUrl}
+                  playsInline
+                  onPlay={() => setPlaying(true)}
+                  onPause={() => { setPlaying(false); telemetry.recordPause() }}
+                  onSeeked={event => {
+                    const nextSec = Math.round(event.currentTarget.currentTime)
+                    telemetry.recordSeek(time, nextSec)
+                    setTime(nextSec)
+                  }}
+                  onRateChange={() => telemetry.flushWindow()}
+                  onTimeUpdate={event => setTime(Math.round(event.currentTarget.currentTime))}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <LessonArt chapter={chapter} time={time} />
+              )}
               <div className="absolute inset-0 bg-[linear-gradient(90deg,#191c1e_0%,#191c1ee8_23%,transparent_69%),linear-gradient(0deg,#191c1e_0%,transparent_41%)]" />
               <div className="absolute top-[15%] left-[6%] max-w-[49%]">
                 <p className={`${mono} text-[#c3d8c9]`}>Ch. {String(chapter + 1).padStart(2, '0')}</p>
@@ -529,7 +709,23 @@ export default function Classroom({
               </div>
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pb-2">
                 <div className="flex items-center gap-1">
-                  <button type="button" aria-label={playing ? 'Pause lecture' : 'Play lecture'} onClick={() => { if (time >= duration) setTime(0); setPlaying(v => !v) }} className="grid size-11 place-items-center rounded-full bg-[#eaf3ec] text-ink hover:bg-[#d0e7d7]">{playing ? <Pause size={18} fill="currentColor"/> : <Play size={17} fill="currentColor"/>}</button>
+                  <button
+                    type="button"
+                    aria-label={playing ? 'Pause lecture' : 'Play lecture'}
+                    onClick={() => {
+                      if (videoUrl && htmlVideoRef.current) {
+                        if (htmlVideoRef.current.paused) void htmlVideoRef.current.play()
+                        else htmlVideoRef.current.pause()
+                        return
+                      }
+                      if (playing) telemetry.recordPause()
+                      if (time >= duration) setTime(0)
+                      setPlaying(v => !v)
+                    }}
+                    className="grid size-11 place-items-center rounded-full bg-[#eaf3ec] text-ink hover:bg-[#d0e7d7]"
+                  >
+                    {playing ? <Pause size={18} fill="currentColor"/> : <Play size={17} fill="currentColor"/>}
+                  </button>
                   <button type="button" title="Rewind 10 seconds" aria-label="Rewind 10 seconds" onClick={() => seek(time - 10)} className="grid size-11 place-items-center rounded-xl hover:bg-[#303b35]"><RotateCcw size={19}/></button>
                   <span className="font-mono text-xs tabular-nums text-[#d1ddd5] sm:text-sm">{clock(time)} / {clock(duration)}</span>
                 </div>
@@ -550,18 +746,33 @@ export default function Classroom({
             onToggle={() => { setExpanded(v => !v); if (!expanded && Date.now() < snoozed) setReason('Help is still here if you want it.') }}
             reason={reason}
             snoozed={snoozed}
-            onSnooze={() => { setSnoozed(Date.now() + 120000); setRewinds(0); setExpanded(false) }}
+            now={now}
+            onSnooze={() => { const stamp = Date.now(); setNow(stamp); setSnoozed(stamp + 120000); setRewinds(0); setExpanded(false) }}
             help={help}
             chooseHelp={chooseHelp}
             chapterEn={current.en}
             left={left}
             onResumeBreak={() => { setBreakUntil(0); setHelp(null); if (time >= duration) setTime(0); setPlaying(true) }}
+            recoveryChoice={recoveryChoice}
+            onAnswerRecovery={handleAnswerRecovery}
           />
           <section aria-label="Lecture chapters" className={`${panel} flex flex-wrap gap-1 p-2`}>
             {chapters.map((c, i) => <button type="button" key={c.at} aria-pressed={i === chapter} className={`${button} grow justify-start gap-1.5 px-2 ${i === chapter ? 'bg-[#eaf2ed] text-sage' : 'text-muted hover:bg-[#f1f4f0]'}`} onClick={() => seek(c.at)}><span className="font-mono text-xs tabular-nums">{clock(c.at)}</span>{c.short}</button>)}
           </section>
         </div>
-        <CheckRail broadcast={broadcast + livePollPush} revision={revision} answers={answers} setAnswers={v => { setAnswers(v); if (preferences.answers) saveAnswers(v) }} activePoll={activePoll} onRespondPoll={handleRespondPoll} />
+        <CheckRail
+          broadcast={broadcast + livePollPush}
+          revision={revision}
+          answers={answers}
+          setAnswers={v => { setAnswers(v); if (preferences.answers) saveAnswers(v) }}
+          activePoll={activePoll}
+          onRespondPoll={handleRespondPoll}
+          lectureId={lectureId}
+          chapterIndex={chapter}
+          conceptId={current.short}
+          onRecordAttempt={telemetry.recordAttempt}
+          onRecordQuestion={telemetry.recordQuestion}
+        />
       </div>
     )}
 
@@ -713,103 +924,50 @@ export default function Classroom({
 
     {mode === 'Coding Lab' && (
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-        <section className="space-y-4 rounded-[23px] border border-[#353d3b] bg-ink p-5 text-white shadow-[0_18px_38px_-25px_#191c1e85] sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className={`${mono} text-[#bac9c0]`}>Camera-Free Lab</p>
-              <h2 className="mt-1 flex items-center gap-2 text-lg font-semibold tracking-[-0.025em]">
-                <Code2 size={18} className="text-[#a9dfbb]" /> conditional_sim.py — Editor &amp; Console
-              </h2>
-            </div>
-            <div className="flex items-center gap-2">
-              {synthetic && (
-                <span className="inline-flex items-center rounded-full bg-sage px-2.5 py-0.5 font-mono text-xs font-semibold text-white">
-                  SYNTHETIC DEMO
-                </span>
-              )}
-              <span className="rounded-full border border-[#49554f] bg-[#252b2b] px-3 py-1 font-mono text-xs tabular-nums text-[#d9ecdf]">
-                {codeRuns} runs · {codePassed ? '0 errors' : '2 errors'}
-              </span>
-            </div>
-          </div>
-
-          <pre className="overflow-x-auto rounded-2xl border border-[#3e4844] bg-[#24292b] p-4 font-mono text-xs leading-relaxed text-[#e6efe9] sm:text-sm">
-{`def conditional_prob(green_striped, green_total, all_marbles):
-    # Only green marbles remain possible after the clue
-    return len(green_striped) / len(green_total)`}
-          </pre>
-
-          <div className={`rounded-2xl border p-4 ${codePassed ? 'border-sage bg-[#22322b]' : 'border-[#8d4935] bg-[#2b2321]'}`}>
-            <p className={`font-mono text-xs font-semibold uppercase ${codePassed ? 'text-[#a9dfbb]' : 'text-[#efb29c]'}`}>
-              Console · Run #{codeRuns}
-            </p>
-            <p className="mt-1 font-mono text-xs text-[#e6efe9] sm:text-sm">
-              {codePassed
-                ? 'Passed: conditional_prob(2, 5, 8) -> 0.40 (conditioned on green_total)'
-                : 'ZeroDivisionError / Logic mismatch: used all_marbles (8) instead of green_total (5)'}
-            </p>
-          </div>
-
-          <form
-            onSubmit={event => {
-              event.preventDefault()
-              const nextRuns = codeRuns + 1
-              setCodeRuns(nextRuns)
-              const ok = Number(codeAnswer.trim()) === 5
-              setCodePassed(ok)
-              setCodeFeedback(ok
-                ? 'Correct. Conditioning narrows the denominator to the 5 green marbles.'
-                : 'Try again: how many green marbles are in the sample bag?')
-              void ingestWindow({
-                student_id: getActiveStudentId(),
-                lecture_id: lectureId,
-                chapter_index: 2,
-                mode: 'Coding Lab',
-                visual_score: null,
-                playback_score: ok ? 0.85 : 0.62,
-                interaction_score: ok ? 0.92 : 0.70,
-                camera_active: false,
-                occluded_flag: false,
-                coding_runs: nextRuns,
-                coding_errors: ok ? 0 : 2,
-              }).catch(() => null)
-            }}
-            className="flex flex-wrap items-end gap-3 border-t border-[#3b4341] pt-4"
-          >
-            <label className="min-w-48 flex-1 text-xs font-medium text-[#d0dfd5]">
-              Fix denominator: how many outcomes remain when the marble is green?
-              <input
-                type="number"
-                required
-                value={codeAnswer}
-                onChange={event => setCodeAnswer(event.target.value)}
-                placeholder="Enter denominator (e.g. 5)"
-                className="mt-1.5 block min-h-11 w-full rounded-xl border border-[#4b5650] bg-[#24292b] px-3 text-sm text-white placeholder:text-[#8ea095]"
-              />
-            </label>
-            <button type="submit" className={`${button} bg-[#eaf3ec] text-ink hover:bg-[#d0e7d7]`}>
-              Run Fix Check
-            </button>
-          </form>
-          {codeFeedback && <p role="status" className="text-sm text-[#bce5cc]">{codeFeedback}</p>}
-        </section>
+        <CodingSandbox
+          synthetic={synthetic}
+          runs={codeRuns}
+          passed={codePassed}
+          errorCount={codeErrorCount}
+          onRunResult={({ allPassed, errorCount }) => {
+            const nextRuns = codeRuns + 1
+            setCodeRuns(nextRuns)
+            setCodePassed(allPassed)
+            setCodeErrorCount(errorCount)
+            telemetry.recordCodingRun(errorCount)
+            if (!allPassed && nextRuns >= 2 && Date.now() >= snoozed) {
+              setReason('Test mismatch in sandbox — want a quick hint?')
+              setExpanded(true)
+            }
+            void telemetry.flushWindow({
+              mode: 'Coding Lab',
+              chapter_index: 2,
+              concept_id: 'conditional-prob-sandbox',
+              coding_runs: nextRuns,
+              coding_errors: errorCount,
+              attempts: 1,
+            })
+          }}
+        />
 
         <div className="space-y-5">
           <section className={`${panel} space-y-3 p-5`}>
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-semibold tracking-[-0.02em] text-ink">Run / Error / Fix Cycle</h2>
               <span className="inline-flex items-center rounded-full bg-[#fdf2e2] px-2.5 py-0.5 text-xs font-semibold text-[#825100]">
-                {codePassed ? 'Resolved' : 'Stuck pattern'}
+                {codePassed ? 'Resolved' : codeRuns === 0 ? 'Ready' : 'Testing'}
               </span>
             </div>
             <p className="text-sm leading-relaxed text-muted">
               {codePassed
-                ? 'Fix verified without using any camera. Your coding lab streak is steady.'
-                : 'Detected 3 consecutive denominator errors in 90 seconds without any camera.'}
+                ? 'All 3 unit tests passed without using any camera. Your coding lab streak is steady.'
+                : codeRuns === 0
+                  ? 'Edit conditionalProb() so it uses greenTotal as the denominator, then click Run Code.'
+                  : `${codeErrorCount} test failure(s) recorded across ${codeRuns} run(s) without any camera.`}
             </p>
             <div className="rounded-xl bg-[#eaf2ed] p-3.5 text-sm text-sage">
               <p className="font-semibold">Camera-free tracking</p>
-              <p className="mt-0.5">Only editor runs and fix checks are used here; camera stays off.</p>
+              <p className="mt-0.5">Only sandbox test runs and fix checks are recorded; camera stays off.</p>
             </div>
           </section>
 
@@ -819,12 +977,15 @@ export default function Classroom({
             onToggle={() => { setExpanded(v => !v); if (!expanded && Date.now() < snoozed) setReason('Help is still here if you want it.') }}
             reason={reason}
             snoozed={snoozed}
-            onSnooze={() => { setSnoozed(Date.now() + 120000); setExpanded(false) }}
+            now={now}
+            onSnooze={() => { const stamp = Date.now(); setNow(stamp); setSnoozed(stamp + 120000); setExpanded(false) }}
             help={help}
             chooseHelp={chooseHelp}
             chapterEn={chapters[2].en}
             left={left}
             onResumeBreak={() => { setBreakUntil(0); setHelp(null) }}
+            recoveryChoice={recoveryChoice}
+            onAnswerRecovery={handleAnswerRecovery}
           />
 
           <ClassMapCard synthetic={synthetic} />

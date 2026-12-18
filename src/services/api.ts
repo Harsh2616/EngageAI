@@ -261,6 +261,8 @@ export interface IngestWindowRequest {
   questions_asked?: number
   teach_back_score?: number | null
   depth_level?: number
+  recovered?: boolean | null
+  video_position_sec?: number | null
   consented_support?: boolean
   support_note?: string | null
 }
@@ -281,6 +283,8 @@ export interface IngestWindowResponse {
   zero_camera_penalty: boolean
   confidence_tap?: number | null
   teach_back_score?: number | null
+  recovered?: boolean | null
+  video_position_sec?: number | null
   compass_state: CompassState
   research_label: ResearchLabel
   drop_risk_pct: number
@@ -319,10 +323,29 @@ export interface BenchmarkStepOut {
   metric: string
 }
 
+export interface ConceptJourneyPointOut {
+  chapter_index: number
+  time_label: string
+  title: string
+  effort: number | null
+  understanding: number | null
+  compass_state: CompassState | null
+  note: string
+}
+
+export interface RevisitClipOut {
+  start_sec: number
+  end_sec: number
+  label: string
+  chapter_index: number
+}
+
 export interface SessionReceiptOut {
   collected: string
   inferred: string
   visibility: string
+  longest_sustained_windows?: number
+  teach_back_depth?: string | null
 }
 
 export interface EngagementOverviewResponse {
@@ -340,10 +363,20 @@ export interface EngagementOverviewResponse {
   stored_10s_fields: string[]
   courses: CourseMasteryOut[]
   recap_pack: RecapItemOut[]
+  revisit_clips?: RevisitClipOut[]
+  concept_journey?: ConceptJourneyPointOut[]
   e1_e5_ladder: BenchmarkStepOut[]
   benchmark_note: string
   session_receipt: SessionReceiptOut
   last_updated: string | null
+}
+
+export interface TeachBackEvaluateResponse {
+  teach_back_score: number
+  depth_level: number
+  depth_label: 'surface' | 'procedural' | 'conceptual'
+  matched_keywords: string[]
+  feedback: string
 }
 
 export interface LectureOut {
@@ -397,6 +430,8 @@ export interface ClassDashboardResponse {
   do_next_recommendation: string
   lost_moment_map: ChapterLostSummary[]
   drop_forecast_pct: number[]
+  recovered_pct?: number | null
+  merged_struggle_clips?: RevisitClipOut[]
   support_list: SupportEntryOut[]
 }
 
@@ -544,6 +579,19 @@ export async function correctEngagement(
 ): Promise<{ student_id: string; compass_state: CompassState; shared_record: boolean } | null> {
   return safeRequest(
     `/api/engagement/${encodeURIComponent(studentId)}/correct`,
+    { method: 'POST', body: JSON.stringify(payload) },
+    null,
+  )
+}
+
+export async function evaluateTeachBack(payload: {
+  lecture_id: string
+  chapter_index: number
+  concept_id?: string
+  explanation: string
+}): Promise<TeachBackEvaluateResponse | null> {
+  return safeRequest<TeachBackEvaluateResponse | null>(
+    '/api/teach-back/evaluate',
     { method: 'POST', body: JSON.stringify(payload) },
     null,
   )

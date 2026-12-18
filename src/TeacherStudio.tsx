@@ -183,12 +183,49 @@ function ClassReadout({ selected, dashboard }: { selected: number, dashboard: Cl
   </section>
 }
 
+function draftPollFromNotes(notes: string): { question: string; optionA: string; optionB: string } {
+  const cleaned = notes.trim()
+  const sentences = cleaned.split(/[.!?]+/).map(s => s.trim()).filter(Boolean)
+  const core = sentences[0] ?? cleaned
+  const tokens = core.replace(/[^a-zA-Z0-9\s]/g, '').split(/\s+/).filter(w => w.length >= 4)
+  const keyTerm = tokens[tokens.length - 1] ?? 'given condition'
+  return {
+    question: `Quick 20s Check: Based on "${core.slice(0, 90)}${core.length > 90 ? '…' : ''}", what determines the denominator?`,
+    optionA: `A. Only outcomes matching ${keyTerm}`,
+    optionB: `B. All outcomes before filtering`,
+  }
+}
+
 function PollForm({ onCancel, onBroadcast }: { onCancel: () => void, onBroadcast: (question: string, options: [string, string]) => void }) {
+  const [notesInput, setNotesInput] = useState('')
   const [draft, setDraft] = useState(defaultPollPrompt)
   const [optionA, setOptionA] = useState('A. Only the green marbles')
   const [optionB, setOptionB] = useState('B. All the marbles in the bag')
+
+  function handleDraftFromNotes() {
+    if (!notesInput.trim()) return
+    const next = draftPollFromNotes(notesInput)
+    setDraft(next.question)
+    setOptionA(next.optionA)
+    setOptionB(next.optionB)
+  }
+
   return <form className="space-y-4" onSubmit={event => { event.preventDefault(); if (draft.trim()) onBroadcast(draft.trim(), [optionA.trim() || 'Option A', optionB.trim() || 'Option B']) }}>
-    <p className="text-sm text-muted">2-minute drafted question from Min 14 (Conditional probability) — edit before sending to Classroom.</p>
+    <div className="space-y-2 rounded-xl border border-line bg-[#f7f8f6] p-3">
+      <label className="block text-xs font-semibold text-ink">
+        Paste 2–3 sentences of lecture notes (optional)
+        <textarea
+          rows={2}
+          value={notesInput}
+          onChange={e => setNotesInput(e.target.value)}
+          placeholder="e.g. Conditioning restricts the sample space to events where B already happened..."
+          className="mt-1 block w-full rounded-lg border border-line bg-white px-3 py-2 text-xs font-normal text-ink"
+        />
+      </label>
+      <button type="button" disabled={!notesInput.trim()} onClick={handleDraftFromNotes} className={`${soft} min-h-9 px-3 text-xs disabled:opacity-50`}>
+        Draft 20s Check from Notes
+      </button>
+    </div>
     <label className="block text-sm font-semibold">
       Question prompt
       <textarea required rows={3} value={draft} onChange={event => setDraft(event.target.value)} className="mt-1.5 block w-full rounded-xl border border-line bg-[#f9faf8] px-3.5 py-2.5 text-sm font-normal text-ink" />
@@ -314,7 +351,7 @@ function SessionsDrawer({
         <div>
           <p className={`${mono} text-sage`}>Current Session</p>
           <h3 className="mt-1 text-base font-semibold text-ink">{activeSession.title}</h3>
-          <p className="text-sm text-muted">{activeSession.participants} learners · {supportCount} consented support entries</p>
+          <p className="text-sm text-muted">{activeSession.participants} learners · {activeSession.onTrackPct}% on track · {supportCount} consented support entries</p>
         </div>
       </div>
       <p className="text-xs text-muted">{broadcast > 0 ? `20s check broadcast (${broadcast}× in this tab).` : 'No 20s check broadcast yet in this tab.'}</p>
@@ -455,18 +492,21 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
     : support
   const rows = liveSupport.filter(s => s.chapter === selected)
 
+  const totalBreakdown = dashboard
+    ? Object.values(dashboard.compass_breakdown).reduce((a, b) => a + b, 0)
+    : 0
+  const onTrackCombined = dashboard
+    ? (dashboard.compass_breakdown['On Track'] ?? 0) + (dashboard.compass_breakdown['Deep Focus'] ?? 0)
+    : compass[0].count
+
   const liveCurrentSession: SessionSummary = dashboard
     ? {
         id: dashboard.lecture.id,
         title: dashboard.lecture.title,
         subtitle: `${dashboard.lecture.mode} · ${dashboard.lecture.instructor_name}`,
         participants: dashboard.total_participants,
-        onTrackPct: Math.round(
-          ((dashboard.compass_breakdown['On Track'] ?? 14) /
-            Math.max(1, Object.values(dashboard.compass_breakdown).reduce((a, b) => a + b, 0))) *
-            100,
-        ),
-        polls: 1,
+        onTrackPct: totalBreakdown > 0 ? Math.round((onTrackCombined / totalBreakdown) * 100) : 0,
+        polls: broadcast > 0 ? broadcast : 1,
         highlights: dashboard.lost_moment_map
           .filter(c => c.visible && c.reported_lost !== null)
           .map(c => `Ch.${c.chapter_index + 1} · ${c.title}: ${c.reported_lost} reported lost`)
@@ -482,7 +522,7 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
           title: l.title,
           subtitle: `${l.mode} · ${l.participant_count} students`,
           participants: l.participant_count,
-          onTrackPct: 78,
+          onTrackPct: totalBreakdown > 0 ? Math.round((onTrackCombined / totalBreakdown) * 100) : 0,
           polls: 1,
           highlights: ['5+ anonymity floor preserved; zero individual video or private notes included.'],
         }))
@@ -519,7 +559,26 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
     </div>} />
     <section className="relative overflow-hidden rounded-[21px] border border-[#414a44] bg-ink p-4 text-white sm:p-6">
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_right,#38483f,transparent_72%)]"/>
-      <div className="relative flex flex-wrap items-end justify-between gap-4"><div className="min-w-0 border-l-2 border-[#dc977c] pl-3 sm:pl-4"><p className={`${mono} flex items-center gap-2 text-[#efb29c]`}><Flag size={15}/> Do Next</p><h2 className="mt-1 text-2xl font-semibold tracking-[-0.04em] sm:text-3xl">Re-explain Min 14: <span className="text-[#efb29c]">9 students lost</span></h2><p className="mt-2 text-sm text-[#d0dfd5]">Start with why the clue narrows the group to green marbles.</p></div>
+      <div className="relative flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0 border-l-2 border-[#dc977c] pl-3 sm:pl-4">
+          <p className={`${mono} flex items-center gap-2 text-[#efb29c]`}><Flag size={15}/> Do Next</p>
+          <h2 className="mt-1 text-2xl font-semibold tracking-[-0.04em] sm:text-3xl">
+            {dashboard?.do_next_recommendation ?? 'Loading live class pulse…'}
+          </h2>
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[#d0dfd5]">
+            <span>{onTrackCombined} learner(s) on track / focused</span>
+            {dashboard?.recovered_pct !== null && dashboard?.recovered_pct !== undefined && (
+              <span className="rounded-full border border-[#56695e] bg-[#25332d] px-2.5 py-0.5 font-mono text-[#bce5cc]">
+                Help recovery efficacy: {dashboard.recovered_pct}%
+              </span>
+            )}
+            {dashboard?.merged_struggle_clips && dashboard.merged_struggle_clips.length > 0 && (
+              <span className="rounded-full border border-[#56695e] bg-[#24292b] px-2.5 py-0.5 font-mono text-[#efb29c]">
+                Struggle clip: {dashboard.merged_struggle_clips[0].label}
+              </span>
+            )}
+          </div>
+        </div>
         <div className="flex flex-wrap gap-2">
           <button type="button" className={`${button} bg-[#eaf3ec] text-ink hover:bg-[#d0e7d7]`} onClick={() => setDialog({ kind: 'poll' })}><Radio size={16}/> Broadcast 20s Check</button>
           {(['PDF', 'CSV'] as const).map(format => <button type="button" key={format} aria-label={`Preview and export class summary as ${format}`} className={`${button} border border-[#88978f] text-white hover:bg-[#3e4c44]`} onClick={() => setDialog({ kind: 'preview', format, session: liveCurrentSession })}><Download size={16}/>{format}</button>)}

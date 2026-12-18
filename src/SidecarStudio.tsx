@@ -16,6 +16,7 @@ import {
   RotateCcw,
 } from 'lucide-react'
 import {
+  evaluateTeachBack,
   fetchActivePoll,
   fetchLectureDetails,
   getActiveStudentId,
@@ -208,9 +209,23 @@ export default function SidecarStudio() {
     }).catch(() => null)
   }
 
-  function handleTeachBackSubmit(event: React.FormEvent) {
+  async function handleTeachBackSubmit(event: React.FormEvent) {
     event.preventDefault()
     if (!teachBack.trim()) return
+    const evaluated = await evaluateTeachBack({
+      lecture_id: lectureId,
+      chapter_index: safeIndex,
+      concept_id: currentConcept,
+      explanation: teachBack.trim(),
+    }).catch(() => null)
+
+    if (evaluated) {
+      setTeachBackStatus(
+        `Depth: ${evaluated.depth_label} (${Math.round(evaluated.teach_back_score * 100)}%) — ${evaluated.feedback}`,
+      )
+      return
+    }
+
     const tbScore = scoreTeachBackText(teachBack)
     setTeachBackStatus(`Saved to your private Companion (clarity ${Math.round(tbScore * 100)}%). Teachers never see your text.`)
     void ingestWindow({
