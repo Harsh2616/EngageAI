@@ -9,10 +9,11 @@ import {
 import Classroom, { noAnswers, type LessonAnswers } from './Classroom'
 import TeacherStudio from './TeacherStudio'
 import PrivacyStudio from './PrivacyStudio'
+import LoginStudio, { defaultConsentPrefs, type ConsentPrefs } from './LoginStudio'
 import { defaults, roles, type Preferences, type Role } from './studio-ui'
 
 const views = ['Home', 'Companion', 'Classroom', 'Teacher', 'Privacy'] as const
-type View = typeof views[number]
+type View = typeof views[number] | 'Login'
 const spring = { type: 'spring', stiffness: 235, damping: 27 } as const
 const mono = 'font-mono text-xs font-medium tracking-[0.1em] uppercase'
 const btn = 'inline-flex min-h-11 items-center justify-center gap-2.5 rounded-xl px-4 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50'
@@ -65,7 +66,7 @@ function BrandMark() {
 }
 
 function Header({ view, go, low, setLow, role, changeRole }: {
-  view: View, go: (view: View) => void, low: boolean, setLow: (low: boolean) => void, role: Role, changeRole: (role: Role) => void
+  view: View, go: (view: View) => void, low: boolean, setLow: (low: boolean) => void, role: Role, changeRole: (role: Role | 'Login') => void
 }) {
   return <header className="mx-auto max-w-[1376px] px-4 pt-5 sm:px-8 lg:pt-7">
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-[26px] border border-line bg-white px-3 py-2 shadow-[0_4px_18px_#191c1e06] sm:px-5 xl:rounded-full">
@@ -79,7 +80,7 @@ function Header({ view, go, low, setLow, role, changeRole }: {
           <span className="relative h-[19px] w-[34px] rounded-full bg-[#c9cecb] transition-colors group-data-[state=checked]:bg-sage"><Switch.Thumb className="absolute top-[3px] left-[3px] size-[13px] rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-[15px]"/></span><span>Low-Data</span>
         </Switch.Root>
         <div className="relative">
-          <select aria-label="Preview role" value={role} onChange={e => changeRole(e.target.value as Role)} className="min-h-11 appearance-none rounded-full border border-line bg-[#f8f9f7] pr-7 pl-3 text-sm font-semibold">{roles.map(r => <option key={r}>{r}</option>)}</select>
+          <select aria-label="Preview role or sign in" value={role} onChange={e => changeRole(e.target.value as Role | 'Login')} className="min-h-11 appearance-none rounded-full border border-line bg-[#f8f9f7] pr-7 pl-3 text-sm font-semibold">{roles.map(r => <option key={r}>{r}</option>)}<option value="Login">Sign in &amp; consent</option></select>
           <ChevronDown size={13} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
         </div>
       </div>
@@ -397,6 +398,7 @@ export default function App() {
   const [course, setCourse] = useState(0)
   const [shared, setShared] = useState(false)
   const [research, setResearch] = useState(false)
+  const [consentPrefs, setConsentPrefs] = useState<ConsentPrefs>(defaultConsentPrefs)
   const main = useRef<HTMLElement>(null)
   const signal = corrections[point] ?? concepts[point].signal
   const changeSignal = (i: number) => setCorrections(values => ({ ...values, [point]: i }))
@@ -405,7 +407,7 @@ export default function App() {
   }
   function clearAll() {
     clearSession()
-    setPreferences(defaults); saveTime(null); saveAnswers(noAnswers); setBroadcast(0); setPreview(0); setLow(false); setCourse(0); setResearch(false)
+    setPreferences(defaults); saveTime(null); saveAnswers(noAnswers); setBroadcast(0); setPreview(0); setLow(false); setCourse(0); setResearch(false); setConsentPrefs(defaultConsentPrefs)
   }
   function changePreferences(next: Preferences) {
     setPreferences(next)
@@ -417,9 +419,14 @@ export default function App() {
     window.scrollTo(0, 0)
     main.current?.focus({ preventScroll: true })
   }
+  function enterRole(next: Role | 'Login') {
+    if (next === 'Login') { go('Login'); return }
+    setRole(next)
+    go(next === 'Student' ? 'Companion' : next === 'Teacher' ? 'Teacher' : 'Privacy')
+  }
   return <MotionConfig reducedMotion={low ? 'always' : 'user'}>
-    <div className="min-h-screen">
-      <Header view={view} go={go} low={low} setLow={setLow} role={role} changeRole={next => { setRole(next); go(next === 'Student' ? 'Companion' : next === 'Teacher' ? 'Teacher' : 'Privacy') }} />
+    {view === 'Login' ? <LoginStudio prefs={consentPrefs} onTogglePref={(index, checked) => setConsentPrefs(prev => prev.map((v, i) => i === index ? checked : v) as ConsentPrefs)} onEnter={enterRole} onHome={() => go('Home')} /> : <div className="min-h-screen">
+      <Header view={view} go={go} low={low} setLow={setLow} role={role} changeRole={enterRole} />
       <main ref={main} tabIndex={-1} className={`mx-auto max-w-[1328px] px-4 outline-none sm:px-8 ${view === 'Home' ? 'pt-9 lg:pt-14' : 'pt-9 lg:pt-12'}`}>
         <AnimatePresence mode="wait" initial={false}>
           <motion.div key={view} initial={low ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={low ? undefined : { opacity: 0 }} transition={low ? { duration: 0 } : spring}>
@@ -434,10 +441,13 @@ export default function App() {
       </main>
       <footer className="mx-auto flex max-w-[1328px] flex-wrap items-center justify-between gap-2 px-4 pt-5 pb-5 text-sm text-muted sm:px-8">
         <span className="inline-flex items-center gap-2"><Radio size={15} className="text-sage" /> Interactive demo · No tracking or recording</span>
-        {view === 'Home' ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg px-1 font-medium hover:text-sage" onClick={() => go('Privacy')}>Explore the charter <ArrowDown size={15} /></button> :
-          <button className="inline-flex min-h-11 items-center gap-2 rounded-lg px-1 font-medium hover:text-sage" onClick={() => go('Home')}><ArrowLeft size={15} /> Back to home</button>}
+        <div className="flex flex-wrap items-center gap-4">
+          <button className="inline-flex min-h-11 items-center gap-2 rounded-lg px-1 font-medium hover:text-sage" onClick={() => go('Login')}>Sign in &amp; consent</button>
+          {view === 'Home' ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg px-1 font-medium hover:text-sage" onClick={() => go('Privacy')}>Explore the charter <ArrowDown size={15} /></button> :
+            <button className="inline-flex min-h-11 items-center gap-2 rounded-lg px-1 font-medium hover:text-sage" onClick={() => go('Home')}><ArrowLeft size={15} /> Back to home</button>}
+        </div>
       </footer>
       {modal && <SessionDialog modal={modal} close={() => setModal(null)} point={point} signal={signal} correct={i => { changeSignal(i); setModal(null) }} remove={() => { clearSession(); requestAnimationFrame(() => main.current?.focus()) }} review={() => setReviewed(v => !v)} reviewed={reviewed} />}
-    </div>
+    </div>}
   </MotionConfig>
 }

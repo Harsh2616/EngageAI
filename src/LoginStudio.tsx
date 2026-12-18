@@ -1,0 +1,188 @@
+import { useState } from 'react'
+import { ArrowLeft, ArrowRight, GraduationCap, Presentation, ShieldCheck } from 'lucide-react'
+import { dark, mono, panel, type Role } from './studio-ui'
+
+export type ConsentPrefs = [boolean, boolean, boolean]
+export const defaultConsentPrefs: ConsentPrefs = [false, false, false]
+
+const firstRunPreferences = [
+  'Use playback & checks for my private Learning Compass',
+  'Include anonymous struggle points in the 5+ student class map',
+  'Optional self-study camera cues (processed on-device, zero video saved)',
+] as const
+
+const demoRoles = [
+  {
+    role: 'Student' as Role,
+    title: 'Student · Aarav Mehta',
+    body: 'Private Learning Compass & 3-Class Research View',
+    icon: GraduationCap,
+    badgeClass: 'bg-[#eaf2ed] text-sage',
+    actionClass: 'text-sage',
+  },
+  {
+    role: 'Teacher' as Role,
+    title: 'Teacher · Dr. Kavita Rao',
+    body: '5+ Student Class Map, Timelines & 20s Poll Studio',
+    icon: Presentation,
+    badgeClass: 'bg-[#fdf2e2] text-[#825100]',
+    actionClass: 'text-[#825100]',
+  },
+  {
+    role: 'Admin' as Role,
+    title: 'Admin · Neha Kulkarni',
+    body: 'Active Sessions & Institution System Health',
+    icon: ShieldCheck,
+    badgeClass: 'bg-[#eef1ee] text-ink',
+    actionClass: 'text-muted',
+  },
+] as const
+
+const field = 'mt-1.5 block min-h-11 w-full rounded-xl border border-line bg-white px-3.5 py-2.5 text-sm text-ink placeholder:text-muted'
+
+export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
+  prefs: ConsentPrefs
+  onTogglePref: (index: number, checked: boolean) => void
+  onEnter: (role: Role) => void
+  onHome: () => void
+}) {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+
+  return (
+    <main className="grid min-h-screen grid-cols-1 lg:grid-cols-2">
+      <section className="flex flex-col justify-between border-b border-line bg-ivory px-6 py-8 sm:px-10 lg:border-r lg:border-b-0 lg:px-16 lg:py-14">
+        <div className="mx-auto flex w-full max-w-lg flex-col gap-9 lg:mx-0">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button type="button" onClick={onHome} className="inline-flex min-h-11 items-center gap-2.5 rounded-xl pr-2 text-[19px] font-bold tracking-[-0.055em] text-ink">
+              <span className="grid size-8 shrink-0 place-items-center rounded-[10px] bg-ink text-[#d2f0dc]">
+                <svg viewBox="0 0 24 24" className="size-[22px]" fill="none" aria-hidden="true">
+                  <circle cx="12" cy="12" r="8.3" stroke="currentColor" strokeOpacity=".65" />
+                  <path d="m15.9 8.1-2 5.8-5.8 2 2-5.8 5.8-2Z" fill="currentColor" />
+                  <circle cx="12" cy="12" r="1" fill="#191c1e" />
+                </svg>
+              </span>
+              EngageAI
+            </button>
+            <button type="button" onClick={onHome} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-muted hover:text-sage">
+              <ArrowLeft size={15} /> Back to home
+            </button>
+          </div>
+
+          <div className="space-y-4">
+            <span className={`inline-flex items-center gap-2 rounded-full border border-[#dce8df] bg-[#eef5ef] px-3 py-1.5 text-sage ${mono}`}>
+              <ShieldCheck size={14} /> Privacy Charter
+            </span>
+            <h1 className="text-[clamp(2.35rem,4.4vw,3.35rem)] font-semibold leading-[1.06] tracking-[-0.055em] text-ink">
+              Learning support without the lens.
+            </h1>
+            <p className="max-w-prose text-base leading-relaxed text-muted">
+              EngageAI helps you find the exact moment a concept drifted—using playback and quick checks, never continuous video recording or punitive grading.
+            </p>
+          </div>
+
+          <div className="space-y-3">
+            <h2 className={`${mono} text-muted`}>1-click demo roles</h2>
+            <div className="grid gap-3">
+              {demoRoles.map(({ role, title, body, icon: Icon, badgeClass, actionClass }) => (
+                <button
+                  key={title}
+                  type="button"
+                  onClick={() => onEnter(role)}
+                  className={`${panel} flex min-h-11 w-full items-center justify-between gap-4 p-4 text-left transition-colors hover:bg-[#f3f5f2]`}
+                >
+                  <span className="flex min-w-0 items-center gap-3.5">
+                    <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${badgeClass}`}>
+                      <Icon size={18} />
+                    </span>
+                    <span className="min-w-0">
+                      <strong className="block text-sm font-semibold text-ink sm:text-base">{title}</strong>
+                      <span className="block text-xs leading-5 text-muted sm:text-sm">{body}</span>
+                    </span>
+                  </span>
+                  <span className={`shrink-0 text-xs font-semibold ${actionClass}`}>Use role</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <p className="mx-auto mt-10 w-full max-w-lg text-xs text-muted sm:text-sm lg:mx-0">
+          Camera off by default · Zero video saved · Never for grading
+        </p>
+      </section>
+
+      <section className="flex items-center justify-center bg-[#f3f5f2] px-4 py-10 sm:px-8 lg:px-14 lg:py-14">
+        <form
+          onSubmit={event => {
+            event.preventDefault()
+            onEnter('Student')
+          }}
+          className={`${panel} w-full max-w-lg space-y-5 p-6 shadow-[0_14px_34px_-24px_#191c1e2e] sm:p-8`}
+        >
+          <div>
+            <h2 className="text-2xl font-semibold tracking-[-0.035em] text-ink">Sign in &amp; set consent</h2>
+            <p className="mt-1 text-sm leading-relaxed text-muted">
+              Choose what EngageAI may use. Every setting is optional and unticked by default.
+            </p>
+          </div>
+
+          <label className="block text-sm font-medium text-ink">
+            Email or University ID
+            <input
+              type="text"
+              required
+              autoComplete="off"
+              value={email}
+              onChange={event => setEmail(event.target.value)}
+              placeholder="you@university.edu"
+              className={field}
+            />
+          </label>
+
+          <label className="block text-sm font-medium text-ink">
+            Password
+            <input
+              type="password"
+              required
+              autoComplete="off"
+              value={password}
+              onChange={event => setPassword(event.target.value)}
+              placeholder="Enter your password"
+              className={field}
+            />
+          </label>
+
+          <fieldset className="space-y-2.5 border-t border-line pt-4">
+            <legend className="mb-1 text-sm font-semibold text-ink">First-Run Data Preferences (All optional)</legend>
+            {firstRunPreferences.map((label, index) => (
+              <label
+                key={label}
+                className="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-line bg-ivory px-3.5 py-2.5 text-sm leading-snug text-ink transition-colors hover:bg-[#eef1ed]"
+              >
+                <input
+                  type="checkbox"
+                  checked={prefs[index]}
+                  onChange={event => onTogglePref(index, event.target.checked)}
+                  className="mt-0.5 size-4 shrink-0 accent-sage"
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </fieldset>
+
+          <button type="submit" className={`${dark} min-h-12 w-full justify-center`}>
+            Sign in to EngageAI <ArrowRight size={17} />
+          </button>
+
+          <div className="space-y-2 border-t border-line pt-4 text-xs leading-relaxed text-muted">
+            <p>Demo only. Use sample credentials, not a real password. No account is created and nothing is submitted to a server.</p>
+            <p>
+              Compliant with India’s <strong className="font-semibold text-ink">Digital Personal Data Protection (DPDP) Act, 2023</strong> (verifiable parental consent required for learners under 18) and <strong className="font-semibold text-ink">EU AI Act</strong> educational safeguards prohibiting emotion inference for grading or profiling.
+            </p>
+          </div>
+        </form>
+      </section>
+    </main>
+  )
+}
