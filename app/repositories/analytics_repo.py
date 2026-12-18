@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 import json
+import re
 import secrets
 from uuid import uuid4
 
@@ -15,6 +16,7 @@ from app.models.domain import (
     LMSConfig,
     LectureSession,
     LivePoll,
+    PeerHint,
     PollResponse,
     RecapItem,
     UserAccount,
@@ -33,6 +35,9 @@ from app.schemas.api import (
     IngestWindowRequest,
     LectureCreateRequest,
     LectureOut,
+    PeerHintCreateRequest,
+    PeerHintListResponse,
+    PeerHintOut,
     PollBroadcastRequest,
     PollOut,
     PollRespondRequest,
@@ -304,6 +309,12 @@ class AnalyticsRepository:
             delete(CourseEnrollment).where(
                 CourseEnrollment.institution_id == institution_id,
                 CourseEnrollment.student_id == student_id,
+            )
+        )
+        await self.db.execute(
+            delete(PeerHint).where(
+                PeerHint.institution_id == institution_id,
+                PeerHint.student_id == student_id,
             )
         )
         await self.db.commit()
@@ -1065,3 +1076,126 @@ class AnalyticsRepository:
         await self.db.commit()
         await self.db.refresh(resp)
         return resp
+
+    async def count_distinct_lost_students(
+        self, institution_id: str, lecture_id: str, chapter_index: int
+    ) -> int:
+        stmt = select(func.count(func.distinct(EngagementWindow.student_id))).where(
+            EngagementWindow.institution_id == institution_id,
+            EngagementWindow.lecture_id == lecture_id,
+            EngagementWindow.chapter_index == chapter_index,
+            EngagementWindow.i_am_lost.is_(True),
+        )
+        return int((await self.db.execute(stmt)).scalar_one() or 0)
+
+    async def student_has_confident_check(
+        self, institution_id: str, lecture_id: str, student_id: str
+    ) -> bool:
+        win_stmt = (
+            select(EngagementWindow.id)
+            .where(
+                EngagementWindow.institution_id == institution_id,
+                EngagementWindow.lecture_id == lecture_id,
+                EngagementWindow.student_id == student_id,
+                EngagementWindow.confidence_tap >= 3,
+                EngagementWindow.i_am_lost.is_(False),
+            )
+            .limit(1)
+        )
+        if (await self.db.execute(win_stmt)).scalar_one_or_none() is not None:
+            return True
+
+        poll_stmt = (
+            select(PollResponse.id)
+            .join(LivePoll, LivePoll.id == PollResponse.poll_id)
+            .where(
+                PollResponse.institution_id == institution_id,
+                LivePoll.lecture_id == lecture_id,
+                PollResponse.student_id == student_id,
+                PollResponse.confidence >= 3,
+            )
+            .limit(1)
+        )
+        return (await self.db.execute(poll_stmt)).scalar_one_or_none() is not None
+
+    async def list_peer_hints(
+        self, institution_id: str, lecture_id: str, chapter_index: int
+    ) -> PeerHintListResponse:
+        min_k = max(5, get_settings().min_privacy_group_size)
+        distinct_lost = await self.count_distinct_lost_students(
+            institution_id, lecture_id, chapter_index
+        )
+        if distinct_lost < min_k:
+            return PeerHintListResponse(
+                lecture_id=lecture_id,
+                chapter_index=chapter_index,
+                unlocked=False,
+                distinct_lost_students=0,
+                min_privacy_group_size=min_k,
+                hints=[],
+            )
+
+        stmt = (
+            select(PeerHint)
+            .where(
+                PeerHint.institution_id == institution_id,
+                PeerHint.lecture_id == lecture_id,
+                PeerHint.chapter_index == chapter_index,
+            )
+            .order_by(PeerHint.created_at.desc())
+            .limit(8)
+        )
+        rows = list((await self.db.execute(stmt)).scalars().all())
+        return PeerHintListResponse(
+            lecture_id=lecture_id,
+            chapter_index=chapter_index,
+            unlocked=True,
+            distinct_lost_students=distinct_lost,
+            min_privacy_group_size=min_k,
+            hints=[
+                PeerHintOut(
+                    id=item.id,
+                    lecture_id=item.lecture_id,
+                    chapter_index=item.chapter_index,
+                    concept_id=item.concept_id,
+                    hint_text=item.hint_text,
+                    created_at=item.created_at,
+                )
+                for item in rows
+            ],
+        )
+
+    async def create_peer_hint(
+        self,
+        *,
+        institution_id: str,
+        lecture_id: str,
+        student_id: str,
+        req: PeerHintCreateRequest,
+    ) -> PeerHintOut:
+        # Strip emails/mentions/URLs to enforce zero PII in peer hints
+        sanitized = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[redacted]", req.hint_text)
+        sanitized = re.sub(r"https?://\S+", "[link]", sanitized)
+        sanitized = re.sub(r"@[A-Za-z0-9_]+", "[peer]", sanitized).strip()
+
+        hint = PeerHint(
+            id=f"phint-{uuid4().hex[:8]}",
+            institution_id=institution_id,
+            lecture_id=lecture_id,
+            chapter_index=req.chapter_index,
+            concept_id=req.concept_id,
+            student_id=student_id,
+            hint_text=sanitized[:200],
+            created_at=datetime.now(UTC),
+        )
+        self.db.add(hint)
+        await self.db.commit()
+        await self.db.refresh(hint)
+        return PeerHintOut(
+            id=hint.id,
+            lecture_id=hint.lecture_id,
+            chapter_index=hint.chapter_index,
+            concept_id=hint.concept_id,
+            hint_text=hint.hint_text,
+            created_at=hint.created_at,
+        )

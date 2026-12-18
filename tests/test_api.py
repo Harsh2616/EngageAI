@@ -717,3 +717,97 @@ async def test_closed_loop_recovery_and_teach_back_rubric(client: AsyncClient) -
     overview = (await client.get("/api/engagement/stu-tb", headers=student_headers)).json()
     assert overview["session_receipt"]["teach_back_depth"] == "conceptual"
 
+
+async def test_ml_calibrated_scorer_zero_camera_penalty_and_reconciliation(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ENGAGEMENT_SCORER", "ml_calibrated")
+    get_settings.cache_clear()
+
+    h_on, _ = await _register_student(client, email="mlon@uni.edu", student_id="stu-ml-on")
+    h_off, _ = await _register_student(client, email="mloff@uni.edu", student_id="stu-ml-off")
+
+    common = {
+        "lecture_id": "lec-cs204-12",
+        "chapter_index": 2,
+        "mode": "Live Class",
+        "playback_score": 0.85,
+        "interaction_score": 0.80,
+    }
+    cam_on = (
+        await client.post(
+            "/api/ingest/window",
+            headers=h_on,
+            json={**common, "student_id": "stu-ml-on", "visual_score": 0.82, "camera_active": True},
+        )
+    ).json()
+    cam_off = (
+        await client.post(
+            "/api/ingest/window",
+            headers=h_off,
+            json={**common, "student_id": "stu-ml-off", "visual_score": None, "camera_active": False},
+        )
+    ).json()
+
+    assert round(cam_on["visual_contribution"] + cam_on["playback_contribution"] + cam_on["interaction_contribution"], 4) == cam_on["total_score"]
+    assert round(cam_off["visual_contribution"] + cam_off["playback_contribution"] + cam_off["interaction_contribution"], 4) == cam_off["total_score"]
+    assert cam_off["visual_contribution"] == 0.0
+    assert cam_off["total_score"] >= cam_on["total_score"]
+    assert cam_off["confidence"] < cam_on["confidence"]
+
+
+async def test_peer_hints_require_k5_and_strip_pii(client: AsyncClient) -> None:
+    student_headers, _ = await _demo_headers(client, "aarav@engageai.edu")
+    low_conf_headers, _ = await _register_student(client, email="lowc@uni.edu", student_id="stu-lowc")
+
+    # Seeded chapter 3 has 3 lost students (< 5) -> locked
+    locked_get = await client.get(
+        "/api/lectures/lec-cs204-12/peer-hints",
+        params={"chapter_index": 3},
+        headers=student_headers,
+    )
+    assert locked_get.status_code == 200
+    assert locked_get.json()["unlocked"] is False
+    assert locked_get.json()["hints"] == []
+
+    locked_post = await client.post(
+        "/api/lectures/lec-cs204-12/peer-hints",
+        headers=student_headers,
+        json={"chapter_index": 3, "hint_text": "Check the first branch probability."},
+    )
+    assert locked_post.status_code == 403
+
+    # Chapter 2 has 6 lost students (>= 5) -> unlocked; requires confidence >= 3 for students
+    no_check = await client.post(
+        "/api/lectures/lec-cs204-12/peer-hints",
+        headers=low_conf_headers,
+        json={"chapter_index": 2, "hint_text": "Look at green marbles first."},
+    )
+    assert no_check.status_code == 403
+
+    # stu-aarav has seeded window confidence_tap=3 -> allowed; PII sanitized
+    posted = await client.post(
+        "/api/lectures/lec-cs204-12/peer-hints",
+        headers=student_headers,
+        json={
+            "chapter_index": 2,
+            "concept_id": "Conditional",
+            "hint_text": "Email me@test.com or ask @friend: only count green marbles in denominator.",
+        },
+    )
+    assert posted.status_code == 201
+    hint_data = posted.json()
+    assert "me@test.com" not in hint_data["hint_text"]
+    assert "@friend" not in hint_data["hint_text"]
+    assert "student_id" not in hint_data
+
+    unlocked_get = await client.get(
+        "/api/lectures/lec-cs204-12/peer-hints",
+        params={"chapter_index": 2},
+        headers=low_conf_headers,
+    )
+    assert unlocked_get.status_code == 200
+    assert unlocked_get.json()["unlocked"] is True
+    assert len(unlocked_get.json()["hints"]) == 1
+
+

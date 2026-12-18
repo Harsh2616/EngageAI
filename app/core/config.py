@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 480
     min_privacy_group_size: int = Field(default=5, ge=5)
     institution_id: str = "inst-demo-01"
+    engagement_scorer: str = "deterministic"
     max_request_bytes: int = 1_048_576
     rate_limit_per_minute: int = 120
 
@@ -42,6 +43,8 @@ class Settings(BaseSettings):
     def _validate_settings(self) -> "Settings":
         if self.environment not in {"development", "test", "production"}:
             raise ValueError("environment must be one of: development, test, production")
+        if self.engagement_scorer not in {"deterministic", "ml_calibrated"}:
+            raise ValueError("engagement_scorer must be 'deterministic' or 'ml_calibrated'")
         if self.environment == "production" and self.jwt_secret == "engageai-dev-secret-change-in-prod":
             raise ValueError("JWT_SECRET must be set to a strong secret in production.")
         return self

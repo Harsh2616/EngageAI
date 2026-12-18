@@ -5,6 +5,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import TokenPayload, get_current_user, require_role
 from app.models.domain import Course
@@ -16,6 +17,9 @@ from app.schemas.api import (
     JoinLectureResponse,
     LectureCreateRequest,
     LectureOut,
+    PeerHintCreateRequest,
+    PeerHintListResponse,
+    PeerHintOut,
     PollBroadcastRequest,
     PollOut,
     PollRespondRequest,
@@ -213,4 +217,64 @@ async def export_lecture_report(
         headers={
             "Content-Disposition": f'attachment; filename="engageai-{lecture_id}.pdf"',
         },
+    )
+
+
+@router.get("/lectures/{lecture_id}/peer-hints", response_model=PeerHintListResponse)
+async def get_peer_hints(
+    lecture_id: str,
+    chapter_index: int = Query(default=2, ge=0, le=50),
+    user: TokenPayload = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PeerHintListResponse:
+    """Return anonymous peer hints only when distinct lost students >= k (5)."""
+    repo = AnalyticsRepository(db)
+    lecture = await repo.get_lecture(user.institution_id, lecture_id)
+    if lecture is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lecture not found.")
+    return await repo.list_peer_hints(user.institution_id, lecture_id, chapter_index)
+
+
+@router.post(
+    "/lectures/{lecture_id}/peer-hints",
+    response_model=PeerHintOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def submit_peer_hint(
+    lecture_id: str,
+    payload: PeerHintCreateRequest,
+    user: TokenPayload = Depends(require_role("Student", "Teacher", "Admin")),
+    db: AsyncSession = Depends(get_db),
+) -> PeerHintOut:
+    """Allow a confident learner to post an anonymous 1-sentence tip once k >= 5 peers need help."""
+    repo = AnalyticsRepository(db)
+    lecture = await repo.get_lecture(user.institution_id, lecture_id)
+    if lecture is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lecture not found.")
+
+    min_k = max(5, get_settings().min_privacy_group_size)
+    lost_count = await repo.count_distinct_lost_students(
+        user.institution_id, lecture_id, payload.chapter_index
+    )
+    if lost_count < min_k:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Peer hints unlock once at least {min_k} distinct students mark this concept lost.",
+        )
+
+    if user.role == "Student":
+        confident = await repo.student_has_confident_check(
+            user.institution_id, lecture_id, user.student_id
+        )
+        if not confident:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Complete a check with confidence >= 3 before sharing a peer hint.",
+            )
+
+    return await repo.create_peer_hint(
+        institution_id=user.institution_id,
+        lecture_id=lecture_id,
+        student_id=user.student_id,
+        req=payload,
     )

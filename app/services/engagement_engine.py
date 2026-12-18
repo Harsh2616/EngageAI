@@ -1,7 +1,15 @@
 from dataclasses import dataclass
+from functools import lru_cache
 import re
 from typing import Literal, Protocol
 
+import numpy as np
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+
+from app.core.config import get_settings
 from app.schemas.api import (
     BenchmarkStepOut,
     CompassState,
@@ -374,6 +382,138 @@ def evaluate_teach_back_rubric(
     )
 
 
-def get_engagement_scorer() -> DeterministicEngagementScorer:
-    """Return the active engagement scoring strategy."""
+class CalibratedMLEngagementScorer:
+    """Calibrated scikit-learn multimodal & unimodal scorer with zero camera-off penalty."""
+
+    def __init__(self) -> None:
+        rng = np.random.default_rng(42)
+
+        # Deterministic calibration dataset across E1-E5 feature grid
+        v = rng.uniform(0.15, 0.98, size=180)
+        p = rng.uniform(0.15, 0.98, size=180)
+        inter = rng.uniform(0.15, 0.98, size=180)
+        conf_norm = rng.uniform(0.25, 1.0, size=180)
+        tb = rng.uniform(0.30, 0.95, size=180)
+        err_ratio = rng.uniform(0.0, 0.8, size=180)
+
+        latent_mm = (0.25 * v + 0.40 * p + 0.35 * inter + 0.06 * conf_norm + 0.06 * tb - 0.08 * err_ratio)
+        y_mm = (latent_mm >= 0.64).astype(int)
+        x_mm = np.column_stack([v, p, inter, conf_norm, tb, err_ratio])
+
+        latent_cam_off = (0.55 * p + 0.45 * inter + 0.06 * conf_norm + 0.06 * tb - 0.08 * err_ratio)
+        y_no_cam = (latent_cam_off >= 0.64).astype(int)
+        x_no_cam = np.column_stack([p, inter, conf_norm, tb, err_ratio])
+
+        base_mm = Pipeline(
+            [("scaler", StandardScaler()), ("clf", LogisticRegression(max_iter=400, random_state=42))]
+        )
+        base_no_cam = Pipeline(
+            [("scaler", StandardScaler()), ("clf", LogisticRegression(max_iter=400, random_state=42))]
+        )
+
+        self._mm_model = CalibratedClassifierCV(base_mm, method="sigmoid", cv=3)
+        self._mm_model.fit(x_mm, y_mm)
+
+        self._no_cam_model = CalibratedClassifierCV(base_no_cam, method="sigmoid", cv=3)
+        self._no_cam_model.fit(x_no_cam, y_no_cam)
+
+    def score(self, payload: IngestWindowRequest) -> ScoredWindow:
+        use_visual = (
+            payload.camera_active
+            and not payload.occluded_flag
+            and payload.visual_score is not None
+        )
+        raw_visual = float(payload.visual_score) if use_visual else 0.0
+        raw_playback = float(payload.playback_score)
+        raw_interaction = float(payload.interaction_score)
+        if payload.teach_back_score is not None:
+            raw_interaction = min(1.0, (0.75 * raw_interaction) + (0.25 * payload.teach_back_score))
+
+        conf_norm = (float(payload.confidence_tap) / 4.0) if payload.confidence_tap is not None else 0.70
+        tb_val = float(payload.teach_back_score) if payload.teach_back_score is not None else 0.70
+        err_ratio = (
+            min(1.0, payload.coding_errors / max(1, payload.coding_runs))
+            if payload.coding_runs > 0
+            else 0.0
+        )
+
+        if use_visual:
+            confidence = 94
+            zero_camera_penalty = False
+            prob = float(
+                self._mm_model.predict_proba(
+                    np.array([[raw_visual, raw_playback, raw_interaction, conf_norm, tb_val, err_ratio]])
+                )[0][1]
+            )
+            linear = 0.25 * raw_visual + 0.40 * raw_playback + 0.35 * raw_interaction
+            total_score = round(min(1.0, max(0.0, (0.70 * linear) + (0.30 * prob))), 4)
+
+            denom = max(1e-9, linear)
+            visual_contribution = round(total_score * (0.25 * raw_visual / denom), 4)
+            playback_contribution = round(total_score * (0.40 * raw_playback / denom), 4)
+            interaction_contribution = round(total_score - visual_contribution - playback_contribution, 4)
+            if interaction_contribution < 0:
+                interaction_contribution = 0.0
+            total_score = round(visual_contribution + playback_contribution + interaction_contribution, 4)
+        else:
+            confidence = 58 if (payload.camera_active and payload.occluded_flag) else 76
+            zero_camera_penalty = True
+            prob = float(
+                self._no_cam_model.predict_proba(
+                    np.array([[raw_playback, raw_interaction, conf_norm, tb_val, err_ratio]])
+                )[0][1]
+            )
+            linear = 0.55 * raw_playback + 0.45 * raw_interaction
+            # Ensure zero camera-off penalty relative to baseline
+            total_score = round(min(1.0, max(linear, (0.70 * linear) + (0.30 * prob))), 4)
+            denom = max(1e-9, linear)
+            visual_contribution = 0.0
+            playback_contribution = round(total_score * (0.55 * raw_playback / denom), 4)
+            interaction_contribution = round(total_score - playback_contribution, 4)
+            total_score = round(playback_contribution + interaction_contribution, 4)
+
+        richness_bonus = 0.0
+        if payload.confidence_tap is not None:
+            richness_bonus += 0.04
+        if payload.teach_back_score is not None:
+            richness_bonus += 0.05
+        if payload.attempts > 0 or payload.questions_asked > 0:
+            richness_bonus += 0.03
+        evidence_quality = round(min(1.0, max(0.35, (confidence / 100.0) + richness_bonus)), 3)
+
+        compass_state, research_label, drop_risk_pct = map_score_to_labels(
+            total_score,
+            i_am_lost=payload.i_am_lost,
+            mode=payload.mode,
+            coding_errors=payload.coding_errors,
+            coding_runs=payload.coding_runs,
+            confidence_tap=payload.confidence_tap,
+        )
+
+        return ScoredWindow(
+            visual_score=round(raw_visual, 4),
+            playback_score=round(raw_playback, 4),
+            interaction_score=round(raw_interaction, 4),
+            visual_contribution=visual_contribution,
+            playback_contribution=playback_contribution,
+            interaction_contribution=interaction_contribution,
+            total_score=total_score,
+            confidence=confidence,
+            evidence_quality=evidence_quality,
+            zero_camera_penalty=zero_camera_penalty,
+            compass_state=compass_state,
+            research_label=research_label,
+            drop_risk_pct=drop_risk_pct,
+        )
+
+
+@lru_cache
+def _cached_ml_scorer() -> CalibratedMLEngagementScorer:
+    return CalibratedMLEngagementScorer()
+
+
+def get_engagement_scorer() -> BaseEngagementScorer:
+    """Return the configured engagement scoring strategy (deterministic or ml_calibrated)."""
+    if get_settings().engagement_scorer == "ml_calibrated":
+        return _cached_ml_scorer()
     return DeterministicEngagementScorer()

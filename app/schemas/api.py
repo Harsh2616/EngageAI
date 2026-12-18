@@ -458,3 +458,33 @@ class PollRespondResponse(BaseModel):
     choice: str
     confidence: int
     recorded: bool = True
+
+
+class PeerHintCreateRequest(BaseModel):
+    """Anonymous 1-sentence peer tip submitted by a confident student."""
+
+    chapter_index: int = Field(default=2, ge=0, le=50)
+    concept_id: str | None = Field(default=None, max_length=120)
+    hint_text: str = Field(min_length=6, max_length=200)
+
+
+class PeerHintOut(BaseModel):
+    """Sanitized peer tip (never exposes student_id)."""
+
+    id: str
+    lecture_id: str
+    chapter_index: int
+    concept_id: str | None = None
+    hint_text: str
+    created_at: datetime
+
+
+class PeerHintListResponse(BaseModel):
+    """Peer hints gated by distinct-student k >= 5 threshold."""
+
+    lecture_id: str
+    chapter_index: int
+    unlocked: bool
+    distinct_lost_students: int
+    min_privacy_group_size: int = Field(default=5, ge=5)
+    hints: list[PeerHintOut]

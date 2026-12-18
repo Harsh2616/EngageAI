@@ -246,3 +246,20 @@ class LMSConfig(Base):
     endpoint_url: Mapped[str] = mapped_column(String(255))
     connected: Mapped[bool] = mapped_column(Boolean, default=False)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PeerHint(Base):
+    """Anonymous peer tip unlocked only when >= 5 distinct students struggle on a concept."""
+
+    __tablename__ = "peer_hints"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    institution_id: Mapped[str] = mapped_column(String(64), index=True)
+    lecture_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("lecture_sessions.id", ondelete="CASCADE"), index=True
+    )
+    chapter_index: Mapped[int] = mapped_column(Integer)
+    concept_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    student_id: Mapped[str] = mapped_column(String(64), index=True)
+    hint_text: Mapped[str] = mapped_column(String(220))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
