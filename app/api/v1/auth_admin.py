@@ -40,13 +40,21 @@ async def register_account(
     settings = get_settings()
     repo = AnalyticsRepository(db)
 
-    if payload.role != "Student":
+    if payload.role == "Admin":
         if not settings.admin_signup_code or not hmac.compare_digest(
             payload.invite_code or "", settings.admin_signup_code
         ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Public self-registration creates Student accounts only. Use institutional invite code or demo personas for staff roles.",
+                detail="Admin registration requires an institutional invite code.",
+            )
+    elif payload.role == "Teacher":
+        if not settings.teacher_signup_code or not hmac.compare_digest(
+            payload.invite_code or "", settings.teacher_signup_code
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Teacher registration requires an institutional invite code.",
             )
 
     existing = await repo.get_user_by_email(settings.institution_id, payload.email)

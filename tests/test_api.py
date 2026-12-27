@@ -928,4 +928,348 @@ def test_neon_postgres_url_normalization() -> None:
     assert args == {"ssl": True}
 
 
+async def test_teacher_registration_requires_invite_code(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Unset TEACHER_SIGNUP_CODE -> self-signup blocked even with random code
+    monkeypatch.delenv("TEACHER_SIGNUP_CODE", raising=False)
+    get_settings.cache_clear()
+    blocked = await client.post(
+        "/api/auth/register",
+        json={
+            "email": "prof1@uni.edu",
+            "password": "securePassword1",
+            "user_name": "Prof One",
+            "role": "Teacher",
+            "invite_code": "guess-123",
+        },
+    )
+    assert blocked.status_code == 403
+
+    # Configured code -> wrong code rejected, matching code allowed
+    monkeypatch.setenv("TEACHER_SIGNUP_CODE", "FACULTY-2026")
+    get_settings.cache_clear()
+    wrong = await client.post(
+        "/api/auth/register",
+        json={
+            "email": "prof2@uni.edu",
+            "password": "securePassword1",
+            "user_name": "Prof Two",
+            "role": "Teacher",
+            "invite_code": "WRONG-CODE",
+        },
+    )
+    assert wrong.status_code == 403
+
+    ok = await client.post(
+        "/api/auth/register",
+        json={
+            "email": "prof2@uni.edu",
+            "password": "securePassword1",
+            "user_name": "Prof Two",
+            "role": "Teacher",
+            "invite_code": "FACULTY-2026",
+        },
+    )
+    assert ok.status_code == 201
+    assert ok.json()["role"] == "Teacher"
+
+
+async def test_activity_events_persisted_rbac_and_k_anonymized(client: AsyncClient) -> None:
+    # Unauthenticated activity write rejected
+    unauth = await client.post(
+        "/api/interactions/activity",
+        json={
+            "student_id": "stu-aarav",
+            "lecture_id": "lec-cs204-12",
+            "event_type": "video_skip",
+        },
+    )
+    assert unauth.status_code == 401
+
+    teacher_headers, _ = await _demo_headers(client, "kavita@engageai.edu")
+
+    # 4 distinct students -> below k=5 privacy threshold
+    student_tokens: list[tuple[str, dict[str, str]]] = []
+    for idx in range(5):
+        sid = f"stu-act-{idx}"
+        hdrs, _ = await _register_student(
+            client,
+            email=f"act{idx}@uni.edu",
+            student_id=sid,
+        )
+        student_tokens.append((sid, hdrs))
+
+    # Student cannot spoof another student's ID
+    spoof = await client.post(
+        "/api/interactions/activity",
+        headers=student_tokens[0][1],
+        json={
+            "student_id": student_tokens[1][0],
+            "lecture_id": "lec-cs204-12",
+            "event_type": "video_skip",
+        },
+    )
+    assert spoof.status_code == 403
+
+    # Student cannot read teacher insights or query assistant
+    assert (
+        await client.get("/api/interactions/teacher-insights/lec-cs204-12", headers=student_tokens[0][1])
+    ).status_code == 403
+    assert (
+        await client.post(
+            "/api/interactions/assistant",
+            headers=student_tokens[0][1],
+            json={"lecture_id": "lec-cs204-12", "question": "risk"},
+        )
+    ).status_code == 403
+
+    # Log 4 distinct students -> hidden under k >= 5 rule
+    for idx in range(4):
+        sid, hdrs = student_tokens[idx]
+        res = await client.post(
+            "/api/interactions/activity",
+            headers=hdrs,
+            json={
+                "student_id": sid,
+                "lecture_id": "lec-cs204-12",
+                "event_type": "video_skip" if idx % 2 == 0 else "gaze_away",
+                "topic": "Conditional probability",
+            },
+        )
+        assert res.status_code == 201
+
+    hidden = (
+        await client.get("/api/interactions/teacher-insights/lec-cs204-12", headers=teacher_headers)
+    ).json()
+    assert hidden["cohort_visible"] is False
+    assert hidden["distinct_students"] == 4
+    assert hidden["student_alerts"] == []
+    assert hidden["total_video_skips"] is None
+    assert hidden["total_gaze_away"] is None
+
+    # 5th student -> cohort becomes visible, NO raw student IDs exposed anywhere
+    fifth_id, fifth_hdrs = student_tokens[4]
+    res5 = await client.post(
+        "/api/interactions/activity",
+        headers=fifth_hdrs,
+        json={
+            "student_id": fifth_id,
+            "lecture_id": "lec-cs204-12",
+            "event_type": "gaze_away",
+            "topic": "Conditional probability",
+        },
+    )
+    assert res5.status_code == 201
+
+    visible_resp = await client.get(
+        "/api/interactions/teacher-insights/lec-cs204-12", headers=teacher_headers
+    )
+    assert visible_resp.status_code == 200
+    raw_text = visible_resp.text
+    for sid, _ in student_tokens:
+        assert sid not in raw_text
+
+    visible = visible_resp.json()
+    assert visible["cohort_visible"] is True
+    assert visible["distinct_students"] == 5
+    assert visible["total_video_skips"] == 2
+    assert visible["total_gaze_away"] == 3
+    assert visible["student_alerts"][0]["group_size"] == 5
+
+    # Assistant also never names individual students
+    assist = (
+        await client.post(
+            "/api/interactions/assistant",
+            headers=teacher_headers,
+            json={"lecture_id": "lec-cs204-12", "question": "Which students need attention / risk?"},
+        )
+    ).json()
+    for sid, _ in student_tokens:
+        assert sid not in assist["answer"]
+
+    # Cascade delete removes student's activity events -> drops back below 5
+    del_res = await client.delete(f"/api/privacy/delete-all/{fifth_id}", headers=fifth_hdrs)
+    assert del_res.status_code == 200
+    after_del = (
+        await client.get("/api/interactions/teacher-insights/lec-cs204-12", headers=teacher_headers)
+    ).json()
+    assert after_del["cohort_visible"] is False
+    assert after_del["distinct_students"] == 4
+
+
+async def test_per_lecture_quizzes_and_data_grounded_assistant(client: AsyncClient) -> None:
+    teacher_headers, _ = await _demo_headers(client, "kavita@engageai.edu")
+    student_headers, _ = await _demo_headers(client, "aarav@engageai.edu")
+
+    # Different lectures return distinct database-seeded quizzes
+    cs204_student = (
+        await client.get("/api/interactions/quizzes/lec-cs204-12", headers=student_headers)
+    ).json()
+    cs301_student = (
+        await client.get("/api/interactions/quizzes/lec-cs301-04", headers=student_headers)
+    ).json()
+    assert len(cs204_student) >= 1
+    assert len(cs301_student) >= 1
+    assert cs204_student[0]["id"] != cs301_student[0]["id"]
+    # Answer key is hidden from students on GET
+    assert cs204_student[0]["correct_option_id"] is None
+    assert cs204_student[0]["explanation"] is None
+
+    # Teacher sees answer key
+    cs204_teacher = (
+        await client.get("/api/interactions/quizzes/lec-cs204-12", headers=teacher_headers)
+    ).json()
+    assert cs204_teacher[0]["correct_option_id"] == "b"
+
+    # Student cannot author or delete quizzes
+    forbidden = await client.post(
+        "/api/interactions/quizzes/lec-cs301-04",
+        headers=student_headers,
+        json={
+            "question": "Student tried to add quiz?",
+            "options": [{"id": "a", "text": "Yes"}, {"id": "b", "text": "No"}],
+            "correct_option_id": "b",
+        },
+    )
+    assert forbidden.status_code == 403
+
+    # Teacher authors a custom quiz on lec-cs301-04
+    created_resp = await client.post(
+        "/api/interactions/quizzes/lec-cs301-04",
+        headers=teacher_headers,
+        json={
+            "chapter_index": 2,
+            "question": "What is the time complexity of bottom-up Fibonacci DP?",
+            "options": [
+                {"id": "a", "text": "O(n)"},
+                {"id": "b", "text": "O(2^n)"},
+            ],
+            "correct_option_id": "a",
+            "explanation": "Each state 0..n is computed once in O(1).",
+        },
+    )
+    assert created_resp.status_code == 201
+    created = created_resp.json()
+
+    # Unauthenticated submission rejected
+    assert (
+        await client.post(
+            "/api/interactions/submit_quiz",
+            json={
+                "student_id": "stu-aarav",
+                "lecture_id": "lec-cs301-04",
+                "quiz_id": created["id"],
+                "selected_option_id": "a",
+            },
+        )
+    ).status_code == 401
+
+    # 4 students submit -> quiz accuracy stays hidden (< 5 threshold)
+    students: list[tuple[str, dict[str, str]]] = []
+    for idx in range(5):
+        sid = f"stu-qz-{idx}"
+        hdrs, _ = await _register_student(client, email=f"qz{idx}@uni.edu", student_id=sid)
+        students.append((sid, hdrs))
+
+    for idx in range(4):
+        sid, hdrs = students[idx]
+        sub = await client.post(
+            "/api/interactions/submit_quiz",
+            headers=hdrs,
+            json={
+                "student_id": sid,
+                "lecture_id": "lec-cs301-04",
+                "quiz_id": created["id"],
+                "selected_option_id": "a" if idx < 2 else "b",
+            },
+        )
+        assert sub.status_code == 200
+        assert sub.json()["is_correct"] is (idx < 2)
+
+    q_hidden = (
+        await client.post(
+            "/api/interactions/assistant",
+            headers=teacher_headers,
+            json={"lecture_id": "lec-cs301-04", "question": "What is quiz accuracy?"},
+        )
+    ).json()
+    assert "4/5" in q_hidden["answer"]
+
+    # 5th student submits -> accuracy becomes visible (2/5 = 40%)
+    sub5 = await client.post(
+        "/api/interactions/submit_quiz",
+        headers=students[4][1],
+        json={
+            "student_id": students[4][0],
+            "lecture_id": "lec-cs301-04",
+            "quiz_id": created["id"],
+            "selected_option_id": "b",
+        },
+    )
+    assert sub5.status_code == 200
+    assert sub5.json()["is_correct"] is False
+
+    q_visible = (
+        await client.post(
+            "/api/interactions/assistant",
+            headers=teacher_headers,
+            json={"lecture_id": "lec-cs301-04", "question": "What is quiz accuracy?"},
+        )
+    ).json()
+    assert "40%" in q_visible["answer"]
+
+    # Assistant "difficult topic" is grounded in real DB data per lecture (no hardcoded text)
+    cs204_topic = (
+        await client.post(
+            "/api/interactions/assistant",
+            headers=teacher_headers,
+            json={"lecture_id": "lec-cs204-12", "question": "What is the most difficult topic?"},
+        )
+    ).json()
+    assert "Conditional probability" in cs204_topic["answer"]
+    assert "6 distinct students" in cs204_topic["answer"]
+
+    cs301_topic = (
+        await client.post(
+            "/api/interactions/assistant",
+            headers=teacher_headers,
+            json={"lecture_id": "lec-cs301-04", "question": "What is the most difficult topic?"},
+        )
+    ).json()
+    assert "Conditional probability" not in cs301_topic["answer"]
+    assert "Fibonacci DP" in cs301_topic["answer"]
+    assert "40%" in cs301_topic["answer"]
+
+    # Teacher deletes custom quiz
+    del_quiz = await client.delete(
+        f"/api/interactions/quizzes/lec-cs301-04/{created['id']}",
+        headers=teacher_headers,
+    )
+    assert del_quiz.status_code == 200
+    after_ids = {
+        q["id"]
+        for q in (
+            await client.get("/api/interactions/quizzes/lec-cs301-04", headers=teacher_headers)
+        ).json()
+    }
+    assert created["id"] not in after_ids
+
+
+async def test_evaluation_endpoints_label_synthetic_data(client: AsyncClient) -> None:
+    summary = (await client.get("/api/evaluation/benchmark_summary")).json()
+    assert summary["is_synthetic"] is True
+    assert "synthetic" in summary["disclaimer"].lower()
+
+    run = (
+        await client.post("/api/evaluation/run_model_evaluation?algorithm=random_forest")
+    ).json()
+    assert run["is_synthetic"] is True
+    assert run["data_source"] == "synthetic_generated"
+    assert "not real daisee" in run["disclaimer"].lower()
+
+
+
+
+
 

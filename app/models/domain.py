@@ -264,3 +264,60 @@ class PeerHint(Base):
     student_id: Mapped[str] = mapped_column(String(64), index=True)
     hint_text: Mapped[str] = mapped_column(String(220))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ActivityEvent(Base):
+    """Persisted classroom activity / integrity signal (never stores raw video)."""
+
+    __tablename__ = "activity_events"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    institution_id: Mapped[str] = mapped_column(String(64), index=True)
+    lecture_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("lecture_sessions.id", ondelete="CASCADE"), index=True
+    )
+    student_id: Mapped[str] = mapped_column(String(64), index=True)
+    event_type: Mapped[str] = mapped_column(String(32), index=True)
+    detail: Mapped[str] = mapped_column(String(280), default="")
+    topic: Mapped[str] = mapped_column(String(120), default="General", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+
+
+class LectureQuiz(Base):
+    """Teacher-authored checkpoint quiz scoped to a specific lecture."""
+
+    __tablename__ = "lecture_quizzes"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    institution_id: Mapped[str] = mapped_column(String(64), index=True)
+    lecture_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("lecture_sessions.id", ondelete="CASCADE"), index=True
+    )
+    chapter_index: Mapped[int] = mapped_column(Integer, default=0)
+    question: Mapped[str] = mapped_column(Text)
+    options_json: Mapped[str] = mapped_column(Text)
+    correct_option_id: Mapped[str] = mapped_column(String(16))
+    explanation: Mapped[str] = mapped_column(Text, default="")
+    lecture_time_s: Mapped[float] = mapped_column(Float, default=30.0)
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+
+
+class QuizAttempt(Base):
+    """Persisted student answer to a lecture checkpoint quiz (for real analytics)."""
+
+    __tablename__ = "quiz_attempts"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    institution_id: Mapped[str] = mapped_column(String(64), index=True)
+    lecture_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("lecture_sessions.id", ondelete="CASCADE"), index=True
+    )
+    quiz_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("lecture_quizzes.id", ondelete="CASCADE"), index=True
+    )
+    student_id: Mapped[str] = mapped_column(String(64), index=True)
+    selected_option_id: Mapped[str] = mapped_column(String(16))
+    is_correct: Mapped[bool] = mapped_column(Boolean, default=False)
+    response_time_s: Mapped[float] = mapped_column(Float, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)

@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     institution_id: str = "inst-demo-01"
     engagement_scorer: str = "deterministic"
     admin_signup_code: str | None = None
+    teacher_signup_code: str | None = None
     max_request_bytes: int = 1_048_576
     rate_limit_per_minute: int = 120
 

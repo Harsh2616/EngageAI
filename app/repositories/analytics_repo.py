@@ -10,15 +10,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.models.domain import (
+    ActivityEvent,
     ConsentPreference,
     Course,
     CourseEnrollment,
     EngagementWindow,
     LMSConfig,
+    LectureQuiz,
     LectureSession,
     LivePoll,
     PeerHint,
     PollResponse,
+    QuizAttempt,
     RecapItem,
     UserAccount,
     UserSession,
@@ -368,6 +371,18 @@ class AnalyticsRepository:
             delete(RecapItem).where(
                 RecapItem.institution_id == institution_id,
                 RecapItem.student_id == student_id,
+            )
+        )
+        await self.db.execute(
+            delete(ActivityEvent).where(
+                ActivityEvent.institution_id == institution_id,
+                ActivityEvent.student_id == student_id,
+            )
+        )
+        await self.db.execute(
+            delete(QuizAttempt).where(
+                QuizAttempt.institution_id == institution_id,
+                QuizAttempt.student_id == student_id,
             )
         )
         await self.db.commit()

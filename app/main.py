@@ -12,16 +12,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 
-from app.api.v1 import auth_admin, classroom, engagement, health, privacy
+from app.api.v1 import auth_admin, classroom, engagement, evaluation, health, interactions, privacy
 from app.core.config import get_settings
 from app.core.database import Base, async_session_factory, engine
 from app.core.security import hash_password
 from app.models.domain import (
+    ActivityEvent,
     ConsentPreference,
     Course,
     CourseEnrollment,
     EngagementWindow,
     LMSConfig,
+    LectureQuiz,
     LectureSession,
     RecapItem,
     UserAccount,
@@ -39,6 +41,70 @@ async def seed_demo_data() -> None:
     settings = get_settings()
     inst = settings.institution_id
 
+    # Student definitions: (id, email, user_name, student_id)
+    STUDENTS = [
+        ("usr-harsh",     "harsh@engageai.edu",     "Harsh",     "stu-harsh"),
+        ("usr-rasswanth", "rasswanth@engageai.edu",  "Rasswanth", "stu-rasswanth"),
+        ("usr-kiran",     "kiran@engageai.edu",      "Kiran",     "stu-kiran"),
+        ("usr-aastha",    "aastha@engageai.edu",     "Aastha",    "stu-aastha"),
+        ("usr-harshitha", "harshitha@engageai.edu",  "Harshitha", "stu-harshitha"),
+    ]
+    TEACHER = ("usr-aesha", "aesha@engageai.edu", "Aesha Sulthana", "tch-aesha")
+
+    # AI/ML/DL/CV/NLP course + lecture definitions
+    TOPICS = [
+        {
+            "course_id": "course-ai",
+            "code": "AI-101",
+            "title": "Artificial Intelligence",
+            "lecture_id": "lec-ai-01",
+            "lecture_title": "Introduction to Artificial Intelligence",
+            "join_code": "AI101A",
+            "chapters": ["What is AI?", "Search Algorithms", "Knowledge Representation", "Machine Learning Basics", "AI Ethics & Future"],
+            "quiz_time_s": 90.0,
+        },
+        {
+            "course_id": "course-ml",
+            "code": "ML-201",
+            "title": "Machine Learning",
+            "lecture_id": "lec-ml-01",
+            "lecture_title": "Supervised & Unsupervised Learning",
+            "join_code": "ML201B",
+            "chapters": ["Supervised Learning", "Linear Regression", "Decision Trees", "Clustering (K-Means)", "Model Evaluation"],
+            "quiz_time_s": 90.0,
+        },
+        {
+            "course_id": "course-dl",
+            "code": "DL-301",
+            "title": "Deep Learning",
+            "lecture_id": "lec-dl-01",
+            "lecture_title": "Neural Networks & Backpropagation",
+            "join_code": "DL301C",
+            "chapters": ["Perceptrons", "Activation Functions", "Backpropagation", "CNNs & RNNs", "Transformers"],
+            "quiz_time_s": 90.0,
+        },
+        {
+            "course_id": "course-cv",
+            "code": "CV-401",
+            "title": "Computer Vision",
+            "lecture_id": "lec-cv-01",
+            "lecture_title": "Image Processing & Object Detection",
+            "join_code": "CV401D",
+            "chapters": ["Image Basics", "Edge Detection", "Convolutional Filters", "Object Detection", "Semantic Segmentation"],
+            "quiz_time_s": 90.0,
+        },
+        {
+            "course_id": "course-nlp",
+            "code": "NLP-501",
+            "title": "Natural Language Processing",
+            "lecture_id": "lec-nlp-01",
+            "lecture_title": "Text Processing & Transformers",
+            "join_code": "NLP501E",
+            "chapters": ["Tokenization", "Word Embeddings", "RNNs for NLP", "Attention Mechanism", "BERT & GPT"],
+            "quiz_time_s": 90.0,
+        },
+    ]
+
     async with async_session_factory() as db:
         existing_accounts = (
             await db.execute(select(func.count(UserAccount.id)).where(UserAccount.institution_id == inst))
@@ -46,412 +112,264 @@ async def seed_demo_data() -> None:
         if existing_accounts == 0:
             demo_hash = hash_password("engageai-demo-2026")
             now = datetime.now(UTC)
-            db.add_all(
-                [
-                    UserAccount(
-                        id="usr-aarav",
-                        institution_id=inst,
-                        email="aarav@engageai.edu",
-                        user_name="Aarav Mehta",
-                        role="Student",
-                        student_id="stu-aarav",
-                        password_hash=demo_hash,
-                        created_at=now,
-                    ),
-                    UserAccount(
-                        id="usr-kavita",
-                        institution_id=inst,
-                        email="kavita@engageai.edu",
-                        user_name="Dr. Kavita Rao",
-                        role="Teacher",
-                        student_id="tch-kavita",
-                        password_hash=demo_hash,
-                        created_at=now,
-                    ),
-                    UserAccount(
-                        id="usr-neha",
-                        institution_id=inst,
-                        email="neha@engageai.edu",
-                        user_name="Neha Kulkarni",
-                        role="Admin",
-                        student_id="adm-neha",
-                        password_hash=demo_hash,
-                        created_at=now,
-                    ),
-                ]
-            )
+            # Add students
+            for uid, email, uname, sid in STUDENTS:
+                db.add(UserAccount(
+                    id=uid,
+                    institution_id=inst,
+                    email=email,
+                    user_name=uname,
+                    role="Student",
+                    student_id=sid,
+                    password_hash=demo_hash,
+                    created_at=now,
+                ))
+            # Add teacher
+            t_uid, t_email, t_name, t_sid = TEACHER
+            db.add(UserAccount(
+                id=t_uid,
+                institution_id=inst,
+                email=t_email,
+                user_name=t_name,
+                role="Teacher",
+                student_id=t_sid,
+                password_hash=demo_hash,
+                created_at=now,
+            ))
+            # Keep legacy admin
+            db.add(UserAccount(
+                id="usr-neha",
+                institution_id=inst,
+                email="neha@engageai.edu",
+                user_name="Neha Kulkarni",
+                role="Admin",
+                student_id="adm-neha",
+                password_hash=demo_hash,
+                created_at=now,
+            ))
             await db.flush()
 
         existing_courses = (
             await db.execute(select(func.count(Course.id)).where(Course.institution_id == inst))
         ).scalar_one()
         if existing_courses > 0:
+            await _seed_default_quizzes(db, inst)
             await db.commit()
             return
 
         now = datetime.now(UTC)
-        courses = [
-            Course(
-                id="course-cs204",
+        t_uid, t_email, t_name, t_sid = TEACHER
+
+        # Seed courses
+        for topic in TOPICS:
+            db.add(Course(
+                id=topic["course_id"],
                 institution_id=inst,
-                code="CS-204",
-                title="Linear Algebra",
-                concepts_mastered=14,
-                concepts_total=18,
-                instructor_name="Dr. Kavita Rao",
-            ),
-            Course(
-                id="course-cs301",
-                institution_id=inst,
-                code="CS-301",
-                title="Algorithms",
-                concepts_mastered=11,
-                concepts_total=16,
-                instructor_name="Dr. Rohan Nair",
-            ),
-            Course(
-                id="course-ma108",
-                institution_id=inst,
-                code="MA-108",
-                title="Probability",
-                concepts_mastered=12,
-                concepts_total=14,
-                instructor_name="Dr. Kavita Rao",
-            ),
-        ]
-        db.add_all(courses)
+                code=topic["code"],
+                title=topic["title"],
+                concepts_mastered=0,
+                concepts_total=5,
+                instructor_name=t_name,
+            ))
         await db.flush()
 
-        default_chapters = json.dumps(
-            [
-                "Setup & intuition",
-                "Worked marble setup",
-                "Conditional probability",
-                "Reading a tree diagram",
-                "Quick recap & practice",
-            ]
-        )
-        lectures = [
-            LectureSession(
-                id="lec-cs204-12",
+        # Seed lectures
+        for idx, topic in enumerate(TOPICS):
+            db.add(LectureSession(
+                id=topic["lecture_id"],
                 institution_id=inst,
-                course_id="course-cs204",
-                title="Conditional Probability & Bayes Intuition",
+                course_id=topic["course_id"],
+                title=topic["lecture_title"],
                 mode="Recorded",
-                instructor_name="Dr. Kavita Rao",
-                participant_count=34,
-                join_code="CS204A",
-                chapters_json=default_chapters,
-                started_at=now - timedelta(minutes=32),
+                instructor_name=t_name,
+                participant_count=5,
+                join_code=topic["join_code"],
+                chapters_json=json.dumps(topic["chapters"]),
+                started_at=now - timedelta(days=idx),
                 active=True,
-            ),
-            LectureSession(
-                id="lec-cs301-04",
-                institution_id=inst,
-                course_id="course-cs301",
-                title="Dynamic Programming State Transitions",
-                mode="Coding Lab",
-                instructor_name="Dr. Rohan Nair",
-                participant_count=28,
-                join_code="CS301B",
-                chapters_json=json.dumps(
-                    [
-                        "Overlapping subproblems",
-                        "Memoization table",
-                        "Bottom-up transitions",
-                        "Complexity bounds",
-                    ]
-                ),
-                started_at=now - timedelta(days=1),
-                active=True,
-            ),
-            LectureSession(
-                id="lec-ma108-09",
-                institution_id=inst,
-                course_id="course-ma108",
-                title="Eigenvalues, Orthogonality & Projections",
-                mode="Live Class",
-                instructor_name="Dr. Kavita Rao",
-                participant_count=41,
-                join_code="MA108C",
-                chapters_json=default_chapters,
-                started_at=now - timedelta(days=2),
-                active=True,
-            ),
-        ]
-        db.add_all(lectures)
+            ))
         await db.flush()
 
-        db.add(
-            CourseEnrollment(
-                id="enr-aarav-cs204",
+        # Enroll all 5 students in ALL 5 lectures
+        enr_id = 0
+        consented_students: set[str] = set()
+        for _, _, _, sid in STUDENTS:
+            for topic in TOPICS:
+                enr_id += 1
+                db.add(CourseEnrollment(
+                    id=f"enr-{enr_id}",
+                    institution_id=inst,
+                    student_id=sid,
+                    course_id=topic["course_id"],
+                    lecture_id=topic["lecture_id"],
+                    joined_at=now - timedelta(hours=1),
+                ))
+            if sid not in consented_students:
+                consented_students.add(sid)
+                db.add(ConsentPreference(
+                    student_id=sid,
+                    institution_id=inst,
+                    compass_playback_checks=True,
+                    anonymous_class_map=True,
+                    optional_camera_cues=False,
+                    remember_lesson_position=True,
+                    keep_practice_answers=True,
+                    retention_days=30,
+                    updated_at=now,
+                ))
+
+        # Seed UserSessions for the teacher and first student
+        _, _, _, first_sid = STUDENTS[0]
+        db.add_all([
+            UserSession(
+                id="sess-demo-student",
                 institution_id=inst,
-                student_id="stu-aarav",
-                course_id="course-cs204",
-                lecture_id="lec-cs204-12",
-                joined_at=now - timedelta(minutes=30),
-            )
-        )
-
-        db.add(
-            ConsentPreference(
-                student_id="stu-aarav",
-                institution_id=inst,
-                compass_playback_checks=False,
-                anonymous_class_map=False,
-                optional_camera_cues=False,
-                remember_lesson_position=False,
-                keep_practice_answers=False,
-                retention_days=30,
-                updated_at=now,
-            )
-        )
-
-        db.add_all(
-            [
-                UserSession(
-                    id="sess-demo-student",
-                    institution_id=inst,
-                    user_name="Aarav Mehta",
-                    email="aarav@engageai.edu",
-                    role="Student",
-                    started_at=now - timedelta(minutes=25),
-                    active=True,
-                ),
-                UserSession(
-                    id="sess-demo-teacher",
-                    institution_id=inst,
-                    user_name="Dr. Kavita Rao",
-                    email="kavita@engageai.edu",
-                    role="Teacher",
-                    started_at=now - timedelta(minutes=20),
-                    active=True,
-                ),
-            ]
-        )
-
-        db.add_all(
-            [
-                RecapItem(
-                    id="recap-1",
-                    institution_id=inst,
-                    lecture_id="lec-cs204-12",
-                    course_id="course-cs204",
-                    chapter_index=2,
-                    timestamp_label="08:40",
-                    title="Shrinking the denominator",
-                    note="Conditioning restricts the sample space to the event you already know happened.",
-                    flashcard_q="In P(A|B), which group goes in the denominator?",
-                    flashcard_a="Only the outcomes where B holds true.",
-                ),
-                RecapItem(
-                    id="recap-2",
-                    institution_id=inst,
-                    lecture_id="lec-cs204-12",
-                    course_id="course-cs204",
-                    chapter_index=3,
-                    timestamp_label="11:15",
-                    title="Reading conditional tree branches",
-                    note="Multiply along a branch from root to leaf, then sum leaves matching the condition.",
-                    flashcard_q="How do second-stage branch weights sum?",
-                    flashcard_a="Conditional branches leaving any single node sum to 1.0.",
-                ),
-                RecapItem(
-                    id="recap-cs301-1",
-                    institution_id=inst,
-                    lecture_id="lec-cs301-04",
-                    course_id="course-cs301",
-                    chapter_index=1,
-                    timestamp_label="09:20",
-                    title="Memoization vs. tabulation base cases",
-                    note="Write the smallest subproblem boundary cleanly before looping through transitions.",
-                    flashcard_q="What breaks bottom-up DP transitions most often?",
-                    flashcard_a="Visiting states before their smaller subproblems are filled.",
-                ),
-                RecapItem(
-                    id="recap-ma108-1",
-                    institution_id=inst,
-                    lecture_id="lec-ma108-09",
-                    course_id="course-ma108",
-                    chapter_index=2,
-                    timestamp_label="13:05",
-                    title="Orthogonal projection onto a subspace",
-                    note="The residual vector b - p must be perpendicular to every basis column of A.",
-                    flashcard_q="Why is A^T (b - Ax_hat) = 0 in least squares?",
-                    flashcard_a="Because the error vector is orthogonal to the column space of A.",
-                ),
-            ]
-        )
-
-        # Primary student windows across seeded courses
-        windows = [
-            EngagementWindow(
-                id="win-seed-aarav-1",
-                institution_id=inst,
-                student_id="stu-aarav",
-                lecture_id="lec-cs204-12",
-                chapter_index=2,
-                concept_id="conditional-probability",
-                mode="Recorded",
-                timestamp=now - timedelta(minutes=4),
-                visual_score=0.0,
-                playback_score=0.81,
-                interaction_score=0.76,
-                visual_contribution=0.0,
-                playback_contribution=0.4455,
-                interaction_contribution=0.342,
-                total_score=0.7875,
-                confidence=76,
-                camera_active=False,
-                occluded_flag=False,
-                compass_state="On Track",
-                research_label="Highly Engaged",
-                drop_risk_pct=14,
-                i_am_lost=False,
-                coding_runs=0,
-                coding_errors=0,
-                confidence_tap=3,
-                evidence_quality=0.80,
-                shared_record=False,
-                consented_support=False,
+                user_name=STUDENTS[0][2],
+                email=STUDENTS[0][1],
+                role="Student",
+                started_at=now - timedelta(minutes=25),
+                active=True,
             ),
-            EngagementWindow(
-                id="win-seed-aarav-cs301",
+            UserSession(
+                id="sess-demo-teacher",
                 institution_id=inst,
-                student_id="stu-aarav",
-                lecture_id="lec-cs301-04",
-                chapter_index=1,
-                concept_id="memoization-table",
-                mode="Coding Lab",
-                timestamp=now - timedelta(hours=3),
-                visual_score=0.0,
-                playback_score=0.60,
-                interaction_score=0.62,
-                visual_contribution=0.0,
-                playback_contribution=0.33,
-                interaction_contribution=0.279,
-                total_score=0.609,
-                confidence=76,
-                camera_active=False,
-                occluded_flag=False,
-                compass_state="Stuck but Trying",
-                research_label="Moderately Engaged",
-                drop_risk_pct=38,
-                i_am_lost=False,
-                coding_runs=4,
-                coding_errors=2,
-                confidence_tap=2,
-                evidence_quality=0.82,
-                shared_record=False,
-                consented_support=False,
+                user_name=t_name,
+                email=t_email,
+                role="Teacher",
+                started_at=now - timedelta(minutes=20),
+                active=True,
             ),
-            EngagementWindow(
-                id="win-seed-aarav-ma108",
-                institution_id=inst,
-                student_id="stu-aarav",
-                lecture_id="lec-ma108-09",
-                chapter_index=2,
-                concept_id="orthogonal-projections",
-                mode="Live Class",
-                timestamp=now - timedelta(days=1),
-                visual_score=0.0,
-                playback_score=0.90,
-                interaction_score=0.88,
-                visual_contribution=0.0,
-                playback_contribution=0.495,
-                interaction_contribution=0.396,
-                total_score=0.891,
-                confidence=76,
-                camera_active=False,
-                occluded_flag=False,
-                compass_state="Deep Focus",
-                research_label="Highly Engaged",
-                drop_risk_pct=8,
-                i_am_lost=False,
-                coding_runs=0,
-                coding_errors=0,
-                confidence_tap=4,
-                evidence_quality=0.85,
-                shared_record=False,
-                consented_support=False,
-            ),
+        ])
+
+        # Seed engagement windows for each student × each topic (AI fully seeded, rest partial)
+        # Per-student engagement profiles (varies per student)
+        student_profiles = [
+            # (playback_score, interaction_score, visual_score, zoom_shortcut_count, eye_ratio, compass_state, research_label, drop_risk)
+            (0.88, 0.82, 0.78, 1, 0.85, "Deep Focus",       "Highly Engaged",     8),   # Harsh
+            (0.72, 0.68, 0.65, 2, 0.70, "On Track",          "Moderately Engaged", 22),  # Rasswanth
+            (0.55, 0.60, 0.50, 4, 0.55, "Stuck but Trying",  "Moderately Engaged", 40),  # Kiran
+            (0.91, 0.88, 0.80, 0, 0.90, "Deep Focus",        "Highly Engaged",     6),   # Aastha
+            (0.45, 0.42, 0.38, 6, 0.40, "Drifting",          "Disengaged",         62),  # Harshitha
         ]
 
-        # 6 distinct lost students in Chapter 2 (>= 5 threshold -> visible)
-        for idx in range(6):
-            windows.append(
-                EngagementWindow(
-                    id=f"win-seed-ch2-{idx}",
+        win_id = 0
+        for s_idx, (_, _, _, sid) in enumerate(STUDENTS):
+            pb, ib, vb, zoom_cnt, eye_ratio, cstate, rlabel, drisk = student_profiles[s_idx]
+            for t_idx, topic in enumerate(TOPICS):
+                win_id += 1
+                # Slight variation per topic
+                pb_v = round(min(1.0, pb + (t_idx - 2) * 0.02), 3)
+                ib_v = round(min(1.0, ib + (t_idx - 2) * 0.015), 3)
+                vb_v = round(min(1.0, vb + (t_idx - 2) * 0.01), 3)
+                db.add(EngagementWindow(
+                    id=f"win-seed-{s_idx}-{t_idx}",
                     institution_id=inst,
-                    student_id=f"stu-cohort-2-{idx}",
-                    lecture_id="lec-cs204-12",
+                    student_id=sid,
+                    lecture_id=topic["lecture_id"],
                     chapter_index=2,
-                    concept_id="conditional-probability",
+                    concept_id=topic["code"].lower(),
                     mode="Recorded",
-                    timestamp=now - timedelta(minutes=3, seconds=idx * 10),
-                    visual_score=0.0,
-                    playback_score=0.48,
-                    interaction_score=0.42,
-                    visual_contribution=0.0,
-                    playback_contribution=0.264,
-                    interaction_contribution=0.189,
-                    total_score=0.453,
+                    timestamp=now - timedelta(hours=t_idx * 2 + s_idx),
+                    visual_score=vb_v,
+                    playback_score=pb_v,
+                    interaction_score=ib_v,
+                    visual_contribution=round(vb_v * 0.3, 4),
+                    playback_contribution=round(pb_v * 0.55, 4),
+                    interaction_contribution=round(ib_v * 0.45, 4),
+                    total_score=round((vb_v * 0.3 + pb_v * 0.55 + ib_v * 0.45) / 1.3, 4),
                     confidence=76,
-                    camera_active=False,
+                    camera_active=(vb_v > 0.4),
                     occluded_flag=False,
-                    compass_state="Stuck but Trying",
-                    research_label="Disengaged",
-                    drop_risk_pct=52,
-                    i_am_lost=True,
+                    compass_state=cstate,
+                    research_label=rlabel,
+                    drop_risk_pct=drisk,
+                    i_am_lost=(drisk > 50),
                     coding_runs=0,
                     coding_errors=0,
-                    confidence_tap=1,
-                    evidence_quality=0.76,
-                    consented_support=(idx < 2),
-                    support_note=(
-                        "Got confused on why the denominator drops the non-green marbles."
-                        if idx == 0
-                        else "Need one more tree-branch walk-through."
-                        if idx == 1
-                        else None
-                    ),
-                )
-            )
-
-        # 3 distinct lost students in Chapter 3 (< 5 threshold -> server-side masked)
-        for idx in range(3):
-            windows.append(
-                EngagementWindow(
-                    id=f"win-seed-ch3-{idx}",
-                    institution_id=inst,
-                    student_id=f"stu-cohort-3-{idx}",
-                    lecture_id="lec-cs204-12",
-                    chapter_index=3,
-                    concept_id="tree-diagrams",
-                    mode="Recorded",
-                    timestamp=now - timedelta(minutes=2, seconds=idx * 10),
-                    visual_score=0.0,
-                    playback_score=0.58,
-                    interaction_score=0.54,
-                    visual_contribution=0.0,
-                    playback_contribution=0.319,
-                    interaction_contribution=0.243,
-                    total_score=0.562,
-                    confidence=76,
-                    camera_active=False,
-                    occluded_flag=False,
-                    compass_state="Drifting",
-                    research_label="Moderately Engaged",
-                    drop_risk_pct=36,
-                    i_am_lost=True,
-                    coding_runs=0,
-                    coding_errors=0,
-                    evidence_quality=0.76,
+                    confidence_tap=3 if pb_v > 0.7 else 1,
+                    evidence_quality=0.80,
+                    shared_record=False,
                     consented_support=False,
-                )
-            )
+                ))
 
-        db.add_all(windows)
+                # Log zoom shortcut events for coding round simulation
+                if zoom_cnt > 0:
+                    for z in range(zoom_cnt):
+                        db.add(ActivityEvent(
+                            id=f"act-zoom-{s_idx}-{t_idx}-{z}",
+                            institution_id=inst,
+                            lecture_id=topic["lecture_id"],
+                            student_id=sid,
+                            event_type="zoom_shortcut",
+                            detail=f"Ctrl+{'+'  if z % 2 == 0 else '-'} pressed during coding round",
+                            topic=topic["title"],
+                            created_at=now - timedelta(hours=t_idx, minutes=z * 2),
+                        ))
+
+        # Seed RecapItems for AI lecture
+        db.add_all([
+            RecapItem(
+                id="recap-ai-1",
+                institution_id=inst,
+                lecture_id="lec-ai-01",
+                course_id="course-ai",
+                chapter_index=1,
+                timestamp_label="05:00",
+                title="Search Algorithms Overview",
+                note="BFS finds shortest path; DFS explores depth-first. Use heuristics for A*.",
+                flashcard_q="Which search is optimal for shortest path?",
+                flashcard_a="BFS guarantees shortest path in unweighted graphs.",
+            ),
+            RecapItem(
+                id="recap-ml-1",
+                institution_id=inst,
+                lecture_id="lec-ml-01",
+                course_id="course-ml",
+                chapter_index=1,
+                timestamp_label="06:00",
+                title="Linear Regression Basics",
+                note="Minimize MSE to find the best-fit line using gradient descent.",
+                flashcard_q="What does gradient descent minimize in linear regression?",
+                flashcard_a="Mean Squared Error (MSE) between predictions and actual values.",
+            ),
+            RecapItem(
+                id="recap-dl-1",
+                institution_id=inst,
+                lecture_id="lec-dl-01",
+                course_id="course-dl",
+                chapter_index=2,
+                timestamp_label="08:00",
+                title="Backpropagation Chain Rule",
+                note="Gradients flow backward via chain rule to update weights layer by layer.",
+                flashcard_q="What math rule powers backpropagation?",
+                flashcard_a="The chain rule of calculus — dL/dw = dL/da × da/dw.",
+            ),
+            RecapItem(
+                id="recap-cv-1",
+                institution_id=inst,
+                lecture_id="lec-cv-01",
+                course_id="course-cv",
+                chapter_index=2,
+                timestamp_label="07:30",
+                title="Convolutional Filters",
+                note="A filter slides over the image computing dot products to detect features.",
+                flashcard_q="What operation does a CNN filter perform?",
+                flashcard_a="Element-wise multiplication + sum (dot product) at each position.",
+            ),
+            RecapItem(
+                id="recap-nlp-1",
+                institution_id=inst,
+                lecture_id="lec-nlp-01",
+                course_id="course-nlp",
+                chapter_index=3,
+                timestamp_label="10:00",
+                title="Attention Mechanism",
+                note="Attention computes a weighted sum of values based on query-key similarity.",
+                flashcard_q="What does the attention score measure?",
+                flashcard_a="Similarity between a query and each key, scaled and softmax-normalized.",
+            ),
+        ])
+
         db.add(
             LMSConfig(
                 id="lms-demo-1",
@@ -462,7 +380,110 @@ async def seed_demo_data() -> None:
                 last_synced_at=None,
             )
         )
+        await _seed_default_quizzes(db, inst)
         await db.commit()
+
+
+async def _seed_default_quizzes(db, inst: str) -> None:  # type: ignore[no-untyped-def]
+    """Seed distinct per-lecture checkpoint quizzes for AI/ML/DL/CV/NLP if none exist yet."""
+    existing_quizzes = (
+        await db.execute(select(func.count(LectureQuiz.id)).where(LectureQuiz.institution_id == inst))
+    ).scalar_one()
+    if existing_quizzes > 0:
+        return
+
+    lecture_ids = {
+        str(lid)
+        for lid in (
+            await db.execute(select(LectureSession.id).where(LectureSession.institution_id == inst))
+        ).scalars().all()
+    }
+    now = datetime.now(UTC)
+    # (quiz_id, lecture_id, chapter_index, question, options, correct_id, explanation, lecture_time_s)
+    seed_rows = [
+        # AI
+        (
+            "quiz-ai-1", "lec-ai-01", 1,
+            "Which search algorithm is guaranteed to find the shortest path in an unweighted graph?",
+            [{"id": "a", "text": "DFS"}, {"id": "b", "text": "BFS"}, {"id": "c", "text": "Greedy Best-First"}, {"id": "d", "text": "A* with inadmissible heuristic"}],
+            "b", "BFS explores nodes level-by-level, ensuring the first path found is the shortest in an unweighted graph.", 90.0,
+        ),
+        (
+            "quiz-ai-2", "lec-ai-01", 3,
+            "What is the main purpose of a heuristic in A* search?",
+            [{"id": "a", "text": "To guarantee completeness"}, {"id": "b", "text": "To estimate cost from current node to goal"}, {"id": "c", "text": "To increase time complexity"}, {"id": "d", "text": "To replace the actual cost function"}],
+            "b", "A heuristic estimates remaining cost to the goal, guiding A* to expand more promising nodes first.", 120.0,
+        ),
+        # ML
+        (
+            "quiz-ml-1", "lec-ml-01", 1,
+            "In supervised learning, what does the model use to learn?",
+            [{"id": "a", "text": "Unlabeled data"}, {"id": "b", "text": "Labeled input-output pairs"}, {"id": "c", "text": "Reward signals only"}, {"id": "d", "text": "Random weight updates"}],
+            "b", "Supervised learning trains on labeled examples — each input has a known correct output.", 90.0,
+        ),
+        (
+            "quiz-ml-2", "lec-ml-01", 3,
+            "What metric does a Decision Tree use to choose the best split?",
+            [{"id": "a", "text": "Mean Squared Error"}, {"id": "b", "text": "Euclidean Distance"}, {"id": "c", "text": "Information Gain or Gini Impurity"}, {"id": "d", "text": "Cosine Similarity"}],
+            "c", "Decision Trees select splits that maximize Information Gain (or minimize Gini Impurity).", 120.0,
+        ),
+        # DL
+        (
+            "quiz-dl-1", "lec-dl-01", 2,
+            "What mathematical principle allows gradients to flow backward through layers?",
+            [{"id": "a", "text": "Fourier Transform"}, {"id": "b", "text": "Chain Rule of calculus"}, {"id": "c", "text": "Law of large numbers"}, {"id": "d", "text": "Taylor expansion"}],
+            "b", "Backpropagation applies the chain rule to compute d(Loss)/d(weights) through each layer.", 90.0,
+        ),
+        (
+            "quiz-dl-2", "lec-dl-01", 4,
+            "What is the key innovation of the Transformer architecture?",
+            [{"id": "a", "text": "Recurrent connections"}, {"id": "b", "text": "Pooling layers"}, {"id": "c", "text": "Self-attention mechanism"}, {"id": "d", "text": "Max pooling over time"}],
+            "c", "Transformers use self-attention to relate all positions in a sequence to each other in parallel.", 120.0,
+        ),
+        # CV
+        (
+            "quiz-cv-1", "lec-cv-01", 2,
+            "What does a convolutional filter detect in an image?",
+            [{"id": "a", "text": "Full semantic meaning"}, {"id": "b", "text": "Local spatial patterns such as edges"}, {"id": "c", "text": "Global color histograms"}, {"id": "d", "text": "Audio frequencies"}],
+            "b", "Conv filters compute local dot products to detect spatial patterns like edges, textures, and shapes.", 90.0,
+        ),
+        (
+            "quiz-cv-2", "lec-cv-01", 4,
+            "What is the goal of semantic segmentation?",
+            [{"id": "a", "text": "Classify the whole image into one label"}, {"id": "b", "text": "Assign a class label to every pixel"}, {"id": "c", "text": "Detect bounding boxes around objects"}, {"id": "d", "text": "Generate new images"}],
+            "b", "Semantic segmentation classifies each pixel, producing a dense label map of the image.", 120.0,
+        ),
+        # NLP
+        (
+            "quiz-nlp-1", "lec-nlp-01", 1,
+            "What does tokenization do in NLP preprocessing?",
+            [{"id": "a", "text": "Converts text to numbers by splitting into tokens"}, {"id": "b", "text": "Removes all words from text"}, {"id": "c", "text": "Translates between languages"}, {"id": "d", "text": "Compresses text losslessly"}],
+            "a", "Tokenization splits raw text into discrete units (words, subwords, or characters) for model input.", 90.0,
+        ),
+        (
+            "quiz-nlp-2", "lec-nlp-01", 3,
+            "What does the attention score in a Transformer measure?",
+            [{"id": "a", "text": "Sentence length"}, {"id": "b", "text": "Similarity between a query and each key"}, {"id": "c", "text": "Gradient magnitude"}, {"id": "d", "text": "Number of tokens"}],
+            "b", "Attention scores are computed as softmax(QK^T/√d_k)V, measuring query-key similarity to weight values.", 120.0,
+        ),
+    ]
+    for qid, lid, ch_idx, question, options, correct_id, explanation, ts in seed_rows:
+        if lid in lecture_ids:
+            db.add(
+                LectureQuiz(
+                    id=qid,
+                    institution_id=inst,
+                    lecture_id=lid,
+                    chapter_index=ch_idx,
+                    question=question,
+                    options_json=json.dumps(options),
+                    correct_option_id=correct_id,
+                    explanation=explanation,
+                    lecture_time_s=ts,
+                    created_by="tch-aesha",
+                    created_at=now,
+                )
+            )
 
 
 @asynccontextmanager
@@ -562,6 +583,8 @@ def create_app() -> FastAPI:
     app.include_router(privacy.router, prefix="/api")
     app.include_router(engagement.router, prefix="/api")
     app.include_router(classroom.router, prefix="/api")
+    app.include_router(evaluation.router, prefix="/api")
+    app.include_router(interactions.router, prefix="/api")
     return app
 
 
