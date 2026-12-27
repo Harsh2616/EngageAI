@@ -16,8 +16,9 @@ import {
 } from './studio-ui'
 import {
   evaluateTeachBack,
-  fetchActivePoll, fetchLectureDetails, fetchPeerHints, getActiveStudentId, respondToPoll,
-  submitPeerHint, subscribeToLectureStream, type LectureOut, type PeerHintListResponse, type PollOut,
+  fetchActivePoll, fetchLectureDetails, fetchLectureQuizzes, fetchPeerHints, getActiveStudentId, logStudentActivity, respondToPoll,
+  submitLectureQuiz, submitPeerHint, subscribeToLectureStream, type LectureOut, type LectureQuizItem,
+  type PeerHintListResponse, type PollOut, type QuizSubmitResponse,
 } from './services/api'
 
 const classModes = ['Recorded', 'Live Class', 'Coding Lab'] as const
@@ -26,6 +27,18 @@ const helpOptions = ['60s Recap', 'Worked Example', 'Quick Hint', '2m Break'] as
 type Help = typeof helpOptions[number]
 type Language = 'off' | 'en' | 'kn' | 'hi'
 const callPlatforms = ['Google Meet', 'Zoom', 'Microsoft Teams'] as const
+
+// AI/ML/DL/CV/NLP Video Library (YouTube embeds + durations)
+const VIDEO_LIBRARY: Record<string, { title: string; youtubeId: string; durationSec: number; topic: string }> = {
+  'lec-ai-01':  { title: 'Introduction to Artificial Intelligence', youtubeId: 'kWmX3pd1f10', durationSec: 480, topic: 'AI' },
+  'lec-ml-01':  { title: 'Supervised & Unsupervised Learning',      youtubeId: 'ukzFI9rgwfU', durationSec: 480, topic: 'ML' },
+  'lec-dl-01':  { title: 'Neural Networks & Backpropagation',       youtubeId: 'aircAruvnKk', durationSec: 480, topic: 'DL' },
+  'lec-cv-01':  { title: 'Image Processing & Object Detection',     youtubeId: 'OcycT1Jwsns', durationSec: 480, topic: 'CV' },
+  'lec-nlp-01': { title: 'Text Processing & Transformers',          youtubeId: 'CMrHM8a3hqw', durationSec: 480, topic: 'NLP' },
+}
+
+// Minimum watch seconds before quizzes unlock (teacher-configurable, default 20s)
+const DEFAULT_MIN_WATCH_SECONDS = 20
 
 export type LessonAnswers = { choice: number | null, confidence: number | null, teach: string, checked: boolean }
 export const noAnswers: LessonAnswers = { choice: null, confidence: null, teach: '', checked: false }
@@ -61,14 +74,17 @@ function Camera({
   on,
   change,
   onVisionUpdate,
+  onGazeAway,
 }: {
   on: boolean
   change: (next: boolean) => void
   onVisionUpdate?: (visualScore: number | null, occluded: boolean) => void
+  onGazeAway?: () => void
 }) {
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null)
   const [stream, setStream] = useState<MediaStream | null>(null)
   const [camError, setCamError] = useState('')
+  const lastGazeAwayRef = useRef(0)
 
   const vision = useOnDeviceVision({
     enabled: on && stream !== null,
@@ -79,6 +95,16 @@ function Camera({
   useEffect(() => {
     onVisionUpdate?.(vision.visualScore, vision.occludedFlag)
   }, [vision.visualScore, vision.occludedFlag, onVisionUpdate])
+
+  useEffect(() => {
+    if (!on || !onGazeAway || vision.status !== 'active' || vision.occludedFlag || vision.gazeProxy !== 'Away') {
+      return
+    }
+    const nowMs = Date.now()
+    if (nowMs - lastGazeAwayRef.current < 15_000) return
+    lastGazeAwayRef.current = nowMs
+    onGazeAway()
+  }, [on, onGazeAway, vision.status, vision.occludedFlag, vision.gazeProxy])
 
   useEffect(() => {
     if (videoEl) {
@@ -490,7 +516,7 @@ export default function Classroom({
   lost,
   openLiveLab,
   openSidecar,
-  lectureId = 'lec-cs204-12',
+  lectureId = 'lec-ai-01',
   researchMode = false,
   videoUrl,
 }: {
@@ -538,6 +564,14 @@ export default function Classroom({
   const [visionOccluded, setVisionOccluded] = useState(false)
   const [visionScore, setVisionScore] = useState<number | null>(null)
   const htmlVideoRef = useRef<HTMLVideoElement>(null)
+
+  // Video watch tracking
+  const [watchedSeconds, setWatchedSeconds] = useState(0)
+  const [minWatchSeconds] = useState(DEFAULT_MIN_WATCH_SECONDS)
+  const videoDurationSec = VIDEO_LIBRARY[lectureId]?.durationSec ?? duration
+  const watchPct = Math.min(100, Math.round((watchedSeconds / Math.max(1, videoDurationSec)) * 100))
+  const quizUnlocked = watchedSeconds >= minWatchSeconds
+  const videoMeta = VIDEO_LIBRARY[lectureId] ?? null
 
   const [time, setTime] = useState(retainedTime ?? 872)
   const [playing, setPlaying] = useState(false)
@@ -652,7 +686,10 @@ export default function Classroom({
 
   useEffect(() => {
     if (!playing || mode !== 'Recorded' || videoUrl) return
-    const timer = window.setInterval(() => setTime(t => Math.min(duration, t + 1)), 1000)
+    const timer = window.setInterval(() => {
+      setTime(t => Math.min(duration, t + 1))
+      setWatchedSeconds(w => w + 1)
+    }, 1000)
     return () => window.clearInterval(timer)
   }, [playing, mode, videoUrl])
   useEffect(() => {
@@ -676,9 +713,26 @@ export default function Classroom({
     return () => window.clearTimeout(timer)
   }, [snoozed])
 
+  const lastVideoSkipRef = useRef(0)
+
+  function maybeLogVideoSkip(fromSec: number, toSec: number) {
+    if (toSec - fromSec < 5) return
+    const nowMs = Date.now()
+    if (nowMs - lastVideoSkipRef.current < 3_000) return
+    lastVideoSkipRef.current = nowMs
+    void logStudentActivity({
+      student_id: getActiveStudentId(),
+      lecture_id: lectureId,
+      event_type: 'video_skip',
+      topic: current.title,
+      detail: `Skipped forward ${toSec - fromSec}s (${clock(fromSec)} → ${clock(toSec)})`,
+    }).catch(() => null)
+  }
+
   function seek(value: number, count = true) {
     const next = Math.max(0, Math.min(duration, value))
     telemetry.recordSeek(time, next)
+    maybeLogVideoSkip(time, next)
     if (htmlVideoRef.current && videoUrl) {
       htmlVideoRef.current.currentTime = next
     }
@@ -827,20 +881,35 @@ export default function Classroom({
         <div className="min-w-0 space-y-3">
           <section className="overflow-hidden rounded-[23px] border border-[#353d3b] bg-ink p-2 text-white shadow-[0_18px_38px_-25px_#191c1e85] sm:p-3" aria-label="Lecture player">
             <div className="relative isolate aspect-video overflow-hidden rounded-[15px] border border-[#46524c]">
-              {videoUrl ? (
+              {videoMeta ? (
+                <iframe
+                  key={lectureId}
+                  src={`https://www.youtube.com/embed/${videoMeta.youtubeId}?rel=0&modestbranding=1&enablejsapi=1`}
+                  title={videoMeta.title}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                  className="h-full w-full"
+                  onLoad={() => setPlaying(true)}
+                />
+              ) : videoUrl ? (
                 <video
                   ref={htmlVideoRef}
                   src={videoUrl}
                   playsInline
-                  onPlay={() => setPlaying(true)}
+                  onPlay={() => { setPlaying(true); setWatchedSeconds(w => w) }}
                   onPause={() => { setPlaying(false); telemetry.recordPause() }}
                   onSeeked={event => {
                     const nextSec = Math.round(event.currentTarget.currentTime)
                     telemetry.recordSeek(time, nextSec)
+                    maybeLogVideoSkip(time, nextSec)
                     setTime(nextSec)
                   }}
                   onRateChange={() => telemetry.flushWindow()}
-                  onTimeUpdate={event => setTime(Math.round(event.currentTarget.currentTime))}
+                  onTimeUpdate={event => {
+                    const cur = Math.round(event.currentTarget.currentTime)
+                    setTime(cur)
+                    setWatchedSeconds(w => Math.max(w, cur))
+                  }}
                   className="h-full w-full object-cover"
                 />
               ) : (
@@ -856,10 +925,39 @@ export default function Classroom({
                 on={camera}
                 change={setCamera}
                 onVisionUpdate={(score, occ) => { setVisionScore(score); setVisionOccluded(occ) }}
+                onGazeAway={() => {
+                  void logStudentActivity({
+                    student_id: getActiveStudentId(),
+                    lecture_id: lectureId,
+                    event_type: 'gaze_away',
+                    topic: current.title,
+                    detail: 'On-device gaze proxy detected looking away',
+                  }).catch(() => null)
+                }}
               />
               {lang !== 'off' && <p aria-live="polite" lang={lang} className={`absolute right-3 bottom-2 left-3 mx-auto w-fit max-w-[calc(100%_-_1.5rem)] rounded-lg bg-[#191c1e] px-2.5 py-1.5 text-center text-sm font-medium leading-snug text-white sm:bottom-4 sm:px-4 sm:py-2 ${lang === 'kn' ? 'font-kannada' : lang === 'hi' ? 'font-hindi' : ''}`}>{current[lang]}</p>}
             </div>
             <div className="px-2 pt-2 sm:px-3">
+              {/* Watch percentage bar */}
+              <div className="mb-2 flex items-center justify-between gap-2 text-xs text-[#c3d8c9]">
+                <span className="font-mono font-semibold">{watchPct}% watched</span>
+                {!quizUnlocked && (
+                  <span className="rounded-full bg-[#2c3832] px-2.5 py-0.5 text-[11px] font-semibold text-[#efb29c]">
+                    Watch {minWatchSeconds - watchedSeconds}s more to unlock quizzes
+                  </span>
+                )}
+                {quizUnlocked && (
+                  <span className="rounded-full bg-[#1e3028] px-2.5 py-0.5 text-[11px] font-semibold text-[#bce5cc]">
+                    ✓ Quizzes unlocked
+                  </span>
+                )}
+              </div>
+              <div className="mb-2 h-1.5 overflow-hidden rounded-full bg-[#2b3730]">
+                <div
+                  className="h-full rounded-full bg-[#bce5cc] transition-all duration-500"
+                  style={{ width: `${watchPct}%` }}
+                />
+              </div>
               <div className="relative flex h-11 items-center">
                 <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 h-1 rounded-full bg-[#55615c]"><div className="h-full rounded-full bg-[#bce5cc]" style={{ width: `${time / duration * 100}%` }} />{chapters.slice(1).map(c => <i key={c.at} className="absolute top-1/2 h-3 w-[3px] -translate-y-1/2 rounded-full bg-[#e6ebe8] ring-2 ring-ink" style={{ left: `${c.at / duration * 100}%` }} />)}</div>
                 <input type="range" min={0} max={duration} step={1} value={time} onChange={event => seek(Number(event.target.value), false)} aria-label="Lesson timeline" aria-valuetext={clock(time)} className="relative h-11 w-full appearance-none rounded-lg bg-transparent text-[#cde9d6] [&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#cde9d6] [&::-moz-range-thumb]:size-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-[#cde9d6]" />
@@ -1202,8 +1300,140 @@ export default function Classroom({
     )}
 
     <details className={`${panel} group mt-5 px-4 sm:px-5`}>
+      <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-2 rounded-xl text-sm font-semibold [&::-webkit-details-marker]:hidden">Interactive Checkpoint Quizzes <ChevronDown size={17} className="group-open:rotate-180"/></summary>
+      <div className="border-t border-line py-4">
+        {!quizUnlocked ? (
+          <div className="rounded-xl bg-[#fdf2e2] px-4 py-3 text-sm text-[#825100]">
+            <p className="font-semibold">🔒 Quizzes locked</p>
+            <p className="mt-1">Watch at least <strong>{minWatchSeconds} seconds</strong> of the video to unlock quizzes. This ensures you've seen enough content before answering. ({watchedSeconds}s watched so far)</p>
+          </div>
+        ) : (
+          <LectureQuizPanel lectureId={lectureId} />
+        )}
+      </div>
+    </details>
+
+    <details className={`${panel} group mt-5 px-4 sm:px-5`}>
       <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-2 rounded-xl text-sm font-semibold [&::-webkit-details-marker]:hidden">Technical Details <ChevronDown size={17} className="group-open:rotate-180"/></summary>
       <p className="border-t border-line py-4 text-sm leading-relaxed text-muted">This illustrated lesson and its caption tracks run in this tab. Rewind nudges count only while this page is open. Camera preview is optional, asks for no microphone access, and never records or uploads video. Preview pauses if your face isn’t visible or the browser can’t check for a face. Nothing from this player appears in the Teacher Studio.</p>
     </details>
   </>
+}
+
+function LectureQuizPanel({ lectureId }: { lectureId: string }) {
+  const [quizzes, setQuizzes] = useState<LectureQuizItem[]>([])
+  const [selected, setSelected] = useState<Record<string, string>>({})
+  const [results, setResults] = useState<Record<string, QuizSubmitResponse>>({})
+  const [quizError, setQuizError] = useState('')
+
+  useEffect(() => {
+    let ignore = false
+    setQuizError('')
+    void fetchLectureQuizzes(lectureId).then(items => {
+      if (!ignore) setQuizzes(items)
+    }).catch(() => null)
+    const onIntegrity = (e: Event) => {
+      const custom = e as CustomEvent<{ type: 'copy_paste' | 'zoom_shortcut'; detail: string }>
+      if (custom.detail) {
+        void logStudentActivity({
+          student_id: getActiveStudentId(),
+          lecture_id: lectureId,
+          event_type: custom.detail.type,
+          detail: custom.detail.detail,
+        }).catch(() => null)
+      }
+    }
+    // Detect Ctrl+/Ctrl- zoom shortcuts
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === '+' || e.key === '-' || e.key === '=' || e.key === '_')) {
+        const direction = (e.key === '+' || e.key === '=') ? 'Ctrl+' : 'Ctrl-'
+        void logStudentActivity({
+          student_id: getActiveStudentId(),
+          lecture_id: lectureId,
+          event_type: 'zoom_shortcut',
+          detail: `${direction} pressed during lecture`,
+          topic: 'Coding Round',
+        }).catch(() => null)
+      }
+    }
+    const onVisibility = () => {
+      if (document.hidden) {
+        void logStudentActivity({
+          student_id: getActiveStudentId(),
+          lecture_id: lectureId,
+          event_type: 'tab_switch',
+          detail: 'Switched away from classroom tab',
+        }).catch(() => null)
+      }
+    }
+    window.addEventListener('engageai-integrity', onIntegrity)
+    window.addEventListener('keydown', onKeyDown)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      ignore = true
+      window.removeEventListener('engageai-integrity', onIntegrity)
+      window.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [lectureId])
+
+  if (quizzes.length === 0) {
+    return <p className="text-sm text-muted">No checkpoint quizzes available for this lecture.</p>
+  }
+
+  return (
+    <div className="space-y-4">
+      {quizError && <p role="alert" className="rounded-xl bg-[#f6eae5] px-3 py-2 text-xs font-medium text-clay">{quizError}</p>}
+      {quizzes.map(q => {
+        const res = results[q.id]
+        return (
+          <div key={q.id} className="rounded-xl border border-line bg-[#f7f8f6] p-4 space-y-3">
+            <div className="text-sm font-semibold text-ink">{q.question}</div>
+            <div className="space-y-2">
+              {q.options.map(opt => (
+                <label key={opt.id} className="flex cursor-pointer items-center gap-2.5 text-sm text-ink">
+                  <input
+                    type="radio"
+                    name={`quiz-${q.id}`}
+                    checked={selected[q.id] === opt.id}
+                    onChange={() => setSelected(prev => ({ ...prev, [q.id]: opt.id }))}
+                  />
+                  <span>{opt.text}</span>
+                </label>
+              ))}
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                className={soft}
+                disabled={!selected[q.id]}
+                onClick={() => {
+                  const choice = selected[q.id]
+                  if (!choice) return
+                  setQuizError('')
+                  void submitLectureQuiz({
+                    student_id: getActiveStudentId(),
+                    lecture_id: lectureId,
+                    quiz_id: q.id,
+                    selected_option_id: choice,
+                  }).then(r => {
+                    if (r) setResults(prev => ({ ...prev, [q.id]: r }))
+                  }).catch(() => {
+                    setQuizError('Sign in to check and save quiz answers.')
+                  })
+                }}
+              >
+                Check Answer
+              </button>
+              {res && (
+                <span className={`text-xs font-semibold ${res.is_correct ? 'text-sage' : 'text-clay'}`}>
+                  {res.is_correct ? 'Correct!' : 'Not quite —'} {res.explanation}
+                </span>
+              )}
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
 }

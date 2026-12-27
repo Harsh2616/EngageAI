@@ -6,9 +6,13 @@ import {
   fetchAdminFairness,
   fetchAdminLms,
   fetchAdminSessions,
+  fetchBenchmarkSummary,
   fetchHealth,
+  runModelEvaluation,
   signOutAdminSession,
+  type BenchmarkSummaryResponse,
   type FairnessGroupOut,
+  type ModelEvaluationResponse,
 } from './services/api'
 
 const permissions: Record<Role, { access: string; boundary: string }> = {
@@ -51,6 +55,10 @@ export default function AdminStudio() {
   const [url, setUrl] = useState('https://lms.institution.edu/lti')
   const [connected, setConnected] = useState(false)
   const [lmsNotice, setLmsNotice] = useState('')
+  const [benchmarks, setBenchmarks] = useState<BenchmarkSummaryResponse | null>(null)
+  const [evalResult, setEvalResult] = useState<ModelEvaluationResponse | null>(null)
+  const [evalAlgo, setEvalAlgo] = useState<'random_forest' | 'logistic_regression'>('random_forest')
+  const [evalLoading, setEvalLoading] = useState(false)
 
   useEffect(() => {
     let ignore = false
@@ -299,6 +307,96 @@ export default function AdminStudio() {
             <ArrowRight size={16} className="mt-0.5 shrink-0 text-sage" />
             Camera choice never gates captions, checks, or help.
           </p>
+        </section>
+
+        <section className={`${panel} p-5 lg:col-span-2`}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-semibold text-ink">Model Evaluation &amp; Academic Benchmarks</h2>
+                <span className="inline-flex items-center rounded-full bg-[#fdf2e2] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#825100]">
+                  SYNTHETIC DEMO DATA
+                </span>
+              </div>
+              <p className="text-sm text-muted">
+                Offline validation runs on generated sample vectors — not real DAiSEE or OULAD accuracy.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Evaluation algorithm"
+                value={evalAlgo}
+                onChange={e => setEvalAlgo(e.target.value as 'random_forest' | 'logistic_regression')}
+                className="min-h-10 rounded-xl border border-line bg-white px-3 text-sm text-ink"
+              >
+                <option value="random_forest">Random Forest</option>
+                <option value="logistic_regression">Logistic Regression</option>
+              </select>
+              <button
+                type="button"
+                className={soft}
+                onClick={() => {
+                  void fetchBenchmarkSummary().then(res => { if (res) setBenchmarks(res) })
+                }}
+              >
+                Load Benchmarks
+              </button>
+              <button
+                type="button"
+                className={dark}
+                disabled={evalLoading}
+                onClick={() => {
+                  setEvalLoading(true)
+                  void runModelEvaluation(evalAlgo).then(res => {
+                    if (res) setEvalResult(res)
+                    setEvalLoading(false)
+                  })
+                }}
+              >
+                {evalLoading ? 'Running…' : 'Run Evaluation'}
+              </button>
+            </div>
+          </div>
+
+          {evalResult && (
+            <div className="mt-4 space-y-3">
+              {evalResult.disclaimer && (
+                <p className="rounded-xl border border-[#e8d5b5] bg-[#fdf2e2] px-3 py-2 text-xs text-[#825100]">
+                  {evalResult.disclaimer}
+                </p>
+              )}
+              <div className="grid gap-3 sm:grid-cols-4">
+              <div className="rounded-xl border border-line bg-[#f7f8f6] p-3">
+                <div className="text-xs text-muted">Algorithm</div>
+                <div className="mt-1 font-mono text-sm font-semibold text-ink">{evalResult.algorithm}</div>
+              </div>
+              <div className="rounded-xl border border-line bg-[#f7f8f6] p-3">
+                <div className="text-xs text-muted">Synthetic Accuracy</div>
+                <div className="mt-1 font-mono text-sm font-semibold text-sage">{(evalResult.accuracy * 100).toFixed(1)}%</div>
+              </div>
+              <div className="rounded-xl border border-line bg-[#f7f8f6] p-3">
+                <div className="text-xs text-muted">Synthetic Macro F1</div>
+                <div className="mt-1 font-mono text-sm font-semibold text-sage">{(evalResult.macro_f1 * 100).toFixed(1)}%</div>
+              </div>
+              <div className="rounded-xl border border-line bg-[#f7f8f6] p-3">
+                <div className="text-xs text-muted">Train / Test Split</div>
+                <div className="mt-1 font-mono text-sm font-semibold text-ink">{evalResult.train_samples} / {evalResult.test_samples}</div>
+              </div>
+              </div>
+            </div>
+          )}
+
+          {benchmarks && (
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              {benchmarks.datasets.map(ds => (
+                <div key={ds.name} className="rounded-xl border border-line bg-[#f7f8f6] p-3 text-sm">
+                  <div className="font-semibold text-ink">{ds.name}</div>
+                  <div className="text-xs text-muted">{ds.institution} · {ds.samples.toLocaleString()} samples</div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-muted">{ds.notes}</p>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       </div>
 

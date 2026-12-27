@@ -16,16 +16,16 @@ const firstRunPreferences = [
 const demoRoles = [
   {
     role: 'Student' as Role,
-    title: 'Student · Aarav Mehta',
-    body: 'Private Learning Compass & 3-Class Research View',
+    title: 'Student · Harsh',
+    body: 'Private Learning Compass & AI/ML/DL/CV/NLP Videos',
     icon: GraduationCap,
     badgeClass: 'bg-[#eaf2ed] text-sage',
     actionClass: 'text-sage',
   },
   {
     role: 'Teacher' as Role,
-    title: 'Teacher · Dr. Kavita Rao',
-    body: '5+ Student Class Map, Timelines & 20s Poll Studio',
+    title: 'Teacher · Aesha Sulthana',
+    body: 'Student Engagement Dashboard & Class Reports',
     icon: Presentation,
     badgeClass: 'bg-[#fdf2e2] text-[#825100]',
     actionClass: 'text-[#825100]',
@@ -43,8 +43,8 @@ const demoRoles = [
 const field = 'mt-1.5 block min-h-11 w-full rounded-xl border border-line bg-white px-3.5 py-2.5 text-sm text-ink placeholder:text-muted'
 
 const demoCredentials: Record<Role, { email: string; user_name: string; student_id: string }> = {
-  Student: { email: 'aarav@engageai.edu', user_name: 'Aarav Mehta', student_id: 'stu-aarav' },
-  Teacher: { email: 'kavita@engageai.edu', user_name: 'Dr. Kavita Rao', student_id: 'tch-kavita' },
+  Student: { email: 'harsh@engageai.edu', user_name: 'Harsh', student_id: 'stu-harsh' },
+  Teacher: { email: 'aesha@engageai.edu', user_name: 'Aesha Sulthana', student_id: 'tch-aesha' },
   Admin: { email: 'neha@engageai.edu', user_name: 'Neha Kulkarni', student_id: 'adm-neha' },
 }
 
@@ -57,6 +57,8 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
   const { user, demoEnabled, applyAuthResponse, setOfflineFallbackUser } = useAuth()
   const [mode, setMode] = useState<'signin' | 'signup'>('signin')
   const [userName, setUserName] = useState('')
+  const [signupRole, setSignupRole] = useState<'Student' | 'Teacher'>('Student')
+  const [inviteCode, setInviteCode] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [authError, setAuthError] = useState('')
@@ -174,6 +176,28 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
               ))}
             </div>
           </div>
+
+          <div className="space-y-2 rounded-xl border border-[#dce8df] bg-[#f3f8f4] p-4">
+            <h3 className={`${mono} text-sage`}>All student logins (password: engageai-demo-2026)</h3>
+            <div className="grid gap-1.5">
+              {[
+                { name: 'Harsh',     email: 'harsh@engageai.edu' },
+                { name: 'Rasswanth', email: 'rasswanth@engageai.edu' },
+                { name: 'Kiran',     email: 'kiran@engageai.edu' },
+                { name: 'Aastha',    email: 'aastha@engageai.edu' },
+                { name: 'Harshitha', email: 'harshitha@engageai.edu' },
+              ].map(s => (
+                <div key={s.email} className="flex items-center justify-between gap-2 rounded-lg border border-[#cfe0d3] bg-white px-3 py-2">
+                  <span className="text-sm font-semibold text-ink">{s.name}</span>
+                  <span className="font-mono text-xs text-muted">{s.email}</span>
+                </div>
+              ))}
+              <div className="mt-1 flex items-center justify-between gap-2 rounded-lg border border-[#fce8d6] bg-[#fdf6ee] px-3 py-2">
+                <span className="text-sm font-semibold text-[#825100]">Aesha Sulthana (Teacher)</span>
+                <span className="font-mono text-xs text-muted">aesha@engageai.edu</span>
+              </div>
+            </div>
+          </div>
         </div>
 
         <p className="mx-auto mt-10 w-full max-w-lg text-xs text-muted sm:text-sm lg:mx-0">
@@ -193,8 +217,9 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
                 ? await registerAccount({
                     email: targetEmail,
                     password,
-                    user_name: userName.trim() || 'Student User',
-                    role: 'Student',
+                    user_name: userName.trim() || (signupRole === 'Teacher' ? 'Teacher User' : 'Student User'),
+                    role: signupRole,
+                    invite_code: signupRole === 'Teacher' ? inviteCode.trim() || undefined : undefined,
                     compass_playback_checks: prefs[0],
                     anonymous_class_map: prefs[1],
                     optional_camera_cues: prefs[2],
@@ -261,6 +286,17 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
           {mode === 'signup' && (
             <div className="space-y-2">
               <label className="block text-sm font-medium text-ink">
+                Account Role
+                <select
+                  value={signupRole}
+                  onChange={event => setSignupRole(event.target.value as 'Student' | 'Teacher')}
+                  className={field}
+                >
+                  <option value="Student">Student (Join classrooms with code)</option>
+                  <option value="Teacher">Teacher (Create classrooms &amp; share code)</option>
+                </select>
+              </label>
+              <label className="block text-sm font-medium text-ink">
                 Full Name
                 <input
                   type="text"
@@ -272,8 +308,22 @@ export default function LoginStudio({ prefs, onTogglePref, onEnter, onHome }: {
                   className={field}
                 />
               </label>
+              {signupRole === 'Teacher' && (
+                <label className="block text-sm font-medium text-ink">
+                  Teacher Invite Code
+                  <input
+                    type="password"
+                    required
+                    autoComplete="off"
+                    value={inviteCode}
+                    onChange={event => setInviteCode(event.target.value)}
+                    placeholder="Institutional invite code"
+                    className={field}
+                  />
+                </label>
+              )}
               <p className="text-xs text-muted">
-                Creates a private <strong className="font-semibold text-ink">Student</strong> account. Teacher and Admin roles use institutional provisioning or the 1-click Demo Roles.
+                Students can self-register directly. Teacher and Admin accounts require an institutional invite code.
               </p>
             </div>
           )}

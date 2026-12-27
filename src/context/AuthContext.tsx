@@ -14,8 +14,8 @@ import {
 } from '../services/api'
 
 const DEMO_ACCOUNTS: Record<Role, { email: string; userName: string; studentId: string }> = {
-  Student: { email: 'aarav@engageai.edu', userName: 'Aarav Mehta', studentId: 'stu-aarav' },
-  Teacher: { email: 'kavita@engageai.edu', userName: 'Dr. Kavita Rao', studentId: 'tch-kavita' },
+  Student: { email: 'harsh@engageai.edu', userName: 'Harsh', studentId: 'stu-harsh' },
+  Teacher: { email: 'aesha@engageai.edu', userName: 'Aesha Sulthana', studentId: 'tch-aesha' },
   Admin: { email: 'neha@engageai.edu', userName: 'Neha Kulkarni', studentId: 'adm-neha' },
 }
 

@@ -175,6 +175,16 @@ export function CodingSandbox({
           spellCheck={false}
           value={code}
           onChange={e => setCode(e.target.value)}
+          onPaste={() => {
+            window.dispatchEvent(new CustomEvent('engageai-integrity', { detail: { type: 'copy_paste', detail: 'Pasted code into Coding Sandbox' } }))
+          }}
+          onKeyDown={e => {
+            if ((e.ctrlKey || e.metaKey) && (e.key === '+' || e.key === '=' || e.key === '-')) {
+              window.dispatchEvent(new CustomEvent('engageai-integrity', { detail: { type: 'zoom_shortcut', detail: `Pressed Ctrl+${e.key}` } }))
+            } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'c' || e.key.toLowerCase() === 'v')) {
+              window.dispatchEvent(new CustomEvent('engageai-integrity', { detail: { type: 'copy_paste', detail: `Pressed Ctrl+${e.key.toUpperCase()}` } }))
+            }
+          }}
           className="w-full rounded-2xl border border-[#3e4844] bg-[#24292b] p-4 font-mono text-xs leading-relaxed text-[#e6efe9] outline-none focus:border-[#a9dfbb] sm:text-sm"
         />
       </label>

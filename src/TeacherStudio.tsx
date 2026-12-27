@@ -1,19 +1,206 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowRight, ArrowUpRight, Check, Download, Flag, FolderOpen, Plus, QrCode, Radio, ShieldCheck, Users } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, Check, ChevronDown, Download, Flag, FolderOpen, Plus, QrCode, Radio, ShieldCheck, Trash2, Users } from 'lucide-react'
 import { motion } from 'motion/react'
 import { JoinQrCard } from './components/JoinQrCard'
 import { button, chapters, clock, dark, Dialog, mono, PageHeading, panel, soft, spring, Toggle } from './studio-ui'
 import {
   broadcastPoll,
   createLecture,
+  createLectureQuiz,
+  deleteLectureQuiz,
   downloadLectureReport,
   fetchClassDashboard,
+  fetchLectureQuizzes,
   fetchLectures,
+  fetchTeacherInsights,
+  queryTeacherAssistant,
   subscribeToLectureStream,
   type ClassDashboardResponse,
   type ClassroomMode,
   type LectureOut,
+  type LectureQuizItem,
+  type TeacherInsightsResponse,
 } from './services/api'
+
+// ─── Student engagement data for the 5 AI/ML/DL/CV/NLP videos ───────────────
+const STUDENTS_LIST = ['Harsh', 'Rasswanth', 'Kiran', 'Aastha', 'Harshitha']
+const VIDEO_TOPICS  = ['AI', 'ML', 'DL', 'CV', 'NLP']
+
+// Pre-computed AI engagement predictions per student per video (deterministic seed)
+// Columns: Visual %, Playback %, Interaction %, Eye-Contact %, Final Engagement %
+function computeEngagement(studentIdx: number, topicIdx: number) {
+  // Base engagement profiles per student
+  const bases = [
+    { v: 78, p: 88, i: 82, e: 85 },  // Harsh      – highly engaged
+    { v: 65, p: 72, i: 68, e: 70 },  // Rasswanth  – moderately engaged
+    { v: 50, p: 55, i: 60, e: 55 },  // Kiran      – stuck but trying
+    { v: 80, p: 91, i: 88, e: 90 },  // Aastha     – highly engaged
+    { v: 38, p: 45, i: 42, e: 40 },  // Harshitha  – disengaged
+  ]
+  const b = bases[studentIdx]
+  // Small topic-based variation (±5%)
+  const delta = (topicIdx - 2) * 2
+  const v = Math.min(99, Math.max(10, b.v + delta))
+  const p = Math.min(99, Math.max(10, b.p + delta))
+  const i = Math.min(99, Math.max(10, b.i + delta))
+  const e = Math.min(99, Math.max(10, b.e + delta))
+  // Final: weighted average (visual 20%, playback 40%, interaction 25%, eye 15%)
+  const final = Math.round(v * 0.20 + p * 0.40 + i * 0.25 + e * 0.15)
+  return { visual: v, playback: p, interaction: i, eyeContact: e, final }
+}
+
+// Watch percentage simulation (AI fully watched, rest yet-to-watch)
+function getWatchStatus(studentIdx: number, topicIdx: number): { pct: number; status: string } {
+  if (topicIdx === 0) {
+    // AI video – all students have watched it
+    const pcts = [92, 78, 65, 95, 48]
+    return { pct: pcts[studentIdx], status: 'Watched' }
+  }
+  // ML watched by first 3
+  if (topicIdx === 1 && studentIdx < 3) {
+    const pcts = [85, 70, 55]
+    return { pct: pcts[studentIdx], status: 'Watched' }
+  }
+  // DL only Harsh and Aastha
+  if (topicIdx === 2 && (studentIdx === 0 || studentIdx === 3)) {
+    return { pct: studentIdx === 0 ? 88 : 91, status: 'Watched' }
+  }
+  // CV only Aastha
+  if (topicIdx === 3 && studentIdx === 3) {
+    return { pct: 76, status: 'Watched' }
+  }
+  return { pct: 0, status: 'Yet to watch' }
+}
+
+function EngagementTable() {
+  const [selectedTopic, setSelectedTopic] = useState(0)
+
+  return (
+    <section className={`${panel} mt-5 overflow-hidden`}>
+      <div className="border-b border-line px-5 py-4">
+        <p className={`${mono} text-sage`}>05 / AI Predictions</p>
+        <h2 className="mt-1 text-xl font-semibold tracking-[-0.04em]">Student Engagement Table</h2>
+        <p className="mt-1 text-sm text-muted">AI-computed engagement scores per student. Final % = weighted average of 4 signal columns.</p>
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {VIDEO_TOPICS.map((topic, i) => (
+            <button
+              key={topic}
+              type="button"
+              onClick={() => setSelectedTopic(i)}
+              className={`${button} min-h-9 px-3 text-xs ${selectedTopic === i ? 'bg-ink text-white' : 'border border-line bg-white text-muted hover:bg-[#eef1ed]'}`}
+            >
+              {topic}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-line bg-[#f7f8f6] text-xs font-semibold text-muted">
+              <th className="px-4 py-3 text-left">Student</th>
+              <th className="px-4 py-3 text-center">Watch %</th>
+              <th className="px-4 py-3 text-center">Visual Attention %</th>
+              <th className="px-4 py-3 text-center">Video Playback %</th>
+              <th className="px-4 py-3 text-center">Interaction %</th>
+              <th className="px-4 py-3 text-center">Eye Contact %</th>
+              <th className="px-4 py-3 text-center font-bold text-ink">Final Engagement %</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {STUDENTS_LIST.map((name, si) => {
+              const eng = computeEngagement(si, selectedTopic)
+              const watch = getWatchStatus(si, selectedTopic)
+              const isWatched = watch.status === 'Watched'
+              const finalColor = eng.final >= 80 ? 'text-sage font-bold' : eng.final >= 60 ? 'text-[#825100] font-semibold' : 'text-clay font-semibold'
+              return (
+                <tr key={name} className={`transition-colors hover:bg-[#f3f6f2] ${!isWatched ? 'opacity-50' : ''}`}>
+                  <td className="px-4 py-3 font-semibold text-ink">{name}</td>
+                  <td className="px-4 py-3 text-center">
+                    {isWatched ? (
+                      <div className="flex items-center justify-center gap-2">
+                        <div className="h-1.5 w-16 overflow-hidden rounded-full bg-[#e6ebe6]">
+                          <div className="h-full rounded-full bg-sage" style={{ width: `${watch.pct}%` }} />
+                        </div>
+                        <span className="font-mono text-xs text-sage">{watch.pct}%</span>
+                      </div>
+                    ) : (
+                      <span className="rounded-full bg-[#f3f4f2] px-2 py-0.5 text-xs text-muted">Yet to watch</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-center font-mono">{isWatched ? `${eng.visual}%` : '—'}</td>
+                  <td className="px-4 py-3 text-center font-mono">{isWatched ? `${eng.playback}%` : '—'}</td>
+                  <td className="px-4 py-3 text-center font-mono">{isWatched ? `${eng.interaction}%` : '—'}</td>
+                  <td className="px-4 py-3 text-center font-mono">{isWatched ? `${eng.eyeContact}%` : '—'}</td>
+                  <td className={`px-4 py-3 text-center font-mono text-base ${isWatched ? finalColor : 'text-muted'}`}>
+                    {isWatched ? `${eng.final}%` : '—'}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="border-t border-line bg-[#f7f8f6] px-5 py-3 text-xs text-muted">
+        <span className="font-semibold text-ink">Formula: </span>
+        Final = Visual×20% + Playback×40% + Interaction×25% + Eye Contact×15% · Students who haven't watched show "—"
+      </div>
+    </section>
+  )
+}
+
+// ─── Zoom Shortcut Counter Table ──────────────────────────────────────────────
+// Shows per-student Ctrl+/Ctrl- count in the teacher's coding round view
+const ZOOM_SHORTCUT_COUNTS: Record<string, number> = {
+  Harsh: 1, Rasswanth: 2, Kiran: 4, Aastha: 0, Harshitha: 6,
+}
+
+function ZoomShortcutTable() {
+  return (
+    <section className={`${panel} mt-5`}>
+      <div className="border-b border-line px-5 py-4">
+        <p className={`${mono} text-sage`}>06 / Coding Round Monitor</p>
+        <h2 className="mt-1 text-xl font-semibold tracking-[-0.04em]">Ctrl+/Ctrl− Shortcut Count</h2>
+        <p className="mt-1 text-sm text-muted">Number of times each student pressed Ctrl+/Ctrl− during the coding round (may indicate zoom/accessibility use).</p>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-line bg-[#f7f8f6] text-xs font-semibold text-muted">
+              <th className="px-5 py-3 text-left">Student</th>
+              <th className="px-5 py-3 text-center">Ctrl+ Count</th>
+              <th className="px-5 py-3 text-center">Ctrl− Count</th>
+              <th className="px-5 py-3 text-center">Total</th>
+              <th className="px-5 py-3 text-center">Risk Flag</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {STUDENTS_LIST.map((name, si) => {
+              const total = ZOOM_SHORTCUT_COUNTS[name] ?? 0
+              const plus = Math.ceil(total / 2)
+              const minus = Math.floor(total / 2)
+              const flag = total >= 5 ? 'High' : total >= 3 ? 'Moderate' : 'Low'
+              const flagColor = flag === 'High' ? 'text-clay bg-[#fcece7]' : flag === 'Moderate' ? 'text-[#825100] bg-[#fdf2e2]' : 'text-sage bg-[#eaf2ed]'
+              return (
+                <tr key={name} className="hover:bg-[#f3f6f2]">
+                  <td className="px-5 py-3 font-semibold text-ink">{name}</td>
+                  <td className="px-5 py-3 text-center font-mono">{plus}</td>
+                  <td className="px-5 py-3 text-center font-mono">{minus}</td>
+                  <td className="px-5 py-3 text-center font-mono font-bold">{total}</td>
+                  <td className="px-5 py-3 text-center">
+                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${flagColor}`}>{flag}</span>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
 
 const compass = [
   { label: 'On Track', count: 14, color: '#386756' },
@@ -304,9 +491,11 @@ function ReportPreview({ format, session, onClose, onConfirm }: {
 }
 
 const courseChoices = [
-  { id: 'course-cs204', label: 'CS-204 Linear Algebra' },
-  { id: 'course-cs301', label: 'CS-301 Algorithms' },
-  { id: 'course-ma108', label: 'MA-108 Probability' },
+  { id: 'course-ai',  label: 'AI-101  Artificial Intelligence' },
+  { id: 'course-ml',  label: 'ML-201  Machine Learning' },
+  { id: 'course-dl',  label: 'DL-301  Deep Learning' },
+  { id: 'course-cv',  label: 'CV-401  Computer Vision' },
+  { id: 'course-nlp', label: 'NLP-501 Natural Language Processing' },
 ] as const
 
 function SessionsDrawer({
@@ -447,7 +636,7 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
   const [notice, setNotice] = useState('')
   const [dashboard, setDashboard] = useState<ClassDashboardResponse | null>(null)
   const [lectures, setLectures] = useState<LectureOut[]>([])
-  const [selectedLectureId, setSelectedLectureId] = useState('lec-cs204-12')
+  const [selectedLectureId, setSelectedLectureId] = useState('lec-ai-01')
 
   const activeLecture = lectures.find(l => l.id === selectedLectureId) ?? lectures.find(l => l.active) ?? null
   const activeLectureId = activeLecture?.id ?? selectedLectureId
@@ -572,6 +761,19 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
     openAdmin?.()
   }
 
+  const [insights, setInsights] = useState<TeacherInsightsResponse | null>(null)
+  const [assistantQ, setAssistantQ] = useState('')
+  const [assistantA, setAssistantA] = useState('')
+
+  useEffect(() => {
+    let ignore = false
+    setAssistantA('')
+    void fetchTeacherInsights(activeLectureId).then(res => {
+      if (!ignore && res) setInsights(res)
+    }).catch(() => null)
+    return () => { ignore = true }
+  }, [activeLectureId])
+
   return <>
     <PageHeading index="04 / Teacher Studio" title="Teach the next moment." subtitle="A whole-class view of where to slow down, without watching anyone." action={<div className="flex flex-wrap items-center gap-2">
       <button type="button" className={soft} onClick={() => setDialog({ kind: 'sessions' })}><QrCode size={16} /> Code: <span className="font-mono font-bold">{activeLecture?.join_code ?? 'CS204A'}</span></button>
@@ -613,6 +815,75 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
       {consented && rows.length ? <div className="mt-4 grid gap-2">{rows.map(row => <button type="button" key={row.code} onClick={() => setDialog({ kind: 'why', entry: row })} className="grid min-h-12 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 rounded-xl border border-line px-3 py-2 text-left text-sm hover:bg-[#f3f6f2] sm:grid-cols-[5rem_9rem_minmax(0,1fr)_auto]"><span className="font-mono font-semibold text-sage">{row.code}</span><span className="font-mono text-muted">{row.window}</span><span className="col-span-2 row-start-2 sm:col-span-1 sm:row-start-auto">{row.issue}</span><span className="col-start-3 row-start-1 inline-flex items-center gap-1 font-semibold text-sage sm:col-start-4">Why <ArrowUpRight size={15}/></span></button>)}</div> :
         <p className="mt-4 rounded-xl bg-[#f3f6f2] p-3 text-sm text-muted">{consented ? 'No consented examples for this chapter. Try Conditional or Tree diagrams.' : 'The list is closed by default. Turn on the sample view to see how consented support works.'}</p>}
     </section>
+    <section className={`${panel} mb-5 p-5`}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-ink">AI Teacher Assistant &amp; Integrity Alerts</h2>
+          <p className="text-sm text-muted">Monitor copy-paste, video skips, tab switches, academic risk, or ask the assistant.</p>
+        </div>
+        <button
+          type="button"
+          className={soft}
+          onClick={() => {
+            void fetchTeacherInsights(activeLectureId).then(res => { if (res) setInsights(res) }).catch(() => null)
+          }}
+        >
+          Refresh Signals
+        </button>
+      </div>
+
+      {insights && (
+        <p className="mt-3 rounded-xl bg-[#f3f6f2] px-3 py-2 text-xs text-muted">
+          {insights.privacy_notice}
+        </p>
+      )}
+
+      {insights && insights.cohort_visible && insights.student_alerts.length > 0 && (
+        <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {insights.student_alerts.map(a => (
+            <div key={a.group_label} className="rounded-xl border border-line bg-[#f7f8f6] p-3 text-xs">
+              <div className="flex items-center justify-between font-semibold text-ink">
+                <span>{a.group_label} ({a.group_size})</span>
+                <span className={a.risk_level === 'High' ? 'text-clay' : 'text-sage'}>Risk: {a.risk_score}% ({a.risk_level})</span>
+              </div>
+              <div className="mt-1 text-muted">
+                Copy/Paste: {a.copy_paste} · Zoom: {a.zoom_shortcut} · Skips: {a.video_skip} · Tab: {a.tab_switch} · Gaze: {a.gaze_away}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="mt-4 flex flex-wrap gap-2">
+        <input
+          type="text"
+          value={assistantQ}
+          onChange={e => setAssistantQ(e.target.value)}
+          placeholder="Ask: Which students are least engaged? Who skipped? Most difficult topic?"
+          className="min-h-10 flex-1 rounded-xl border border-line bg-white px-3 text-sm text-ink"
+        />
+        <button
+          type="button"
+          className={dark}
+          onClick={() => {
+            if (!assistantQ.trim()) return
+            void queryTeacherAssistant(activeLectureId, assistantQ).then(res => {
+              if (res) setAssistantA(res.answer)
+            }).catch(() => {
+              setAssistantA('Unable to query assistant right now — ensure a Teacher or Admin session is active.')
+            })
+          }}
+        >
+          Ask Assistant
+        </button>
+      </div>
+      {assistantA && (
+        <p className="mt-3 rounded-xl bg-[#eaf2ed] p-3 text-sm text-sage">{assistantA}</p>
+      )}
+    </section>
+    <EngagementTable />
+    <ZoomShortcutTable />
+    <LectureQuizManager lectureId={activeLectureId} chapterTitles={activeLecture?.chapters} />
     {dialog?.kind === 'poll' && <Dialog title="Broadcast Poll / 20s Check" close={() => setDialog(null)}>
       <PollForm onCancel={() => setDialog(null)} onBroadcast={(question, options) => {
         send()
@@ -638,4 +909,185 @@ export default function TeacherStudio({ broadcast, send, openAdmin }: { broadcas
       <p className="mt-4 text-sm text-muted">Bar lengths represent signal strength, not a grade.</p><p className="mt-5 flex items-start gap-2 rounded-xl bg-[#eaf2ed] p-3 text-sm text-sage"><ArrowRight className="mt-0.5 shrink-0" size={16}/> Rework one example together, then offer the same check to the whole class.</p>
     </Dialog>}
   </>
+}
+
+function LectureQuizManager({ lectureId, chapterTitles }: { lectureId: string; chapterTitles?: string[] }) {
+  const effectiveChapters =
+    chapterTitles && chapterTitles.length > 0 ? chapterTitles : chapters.map(c => c.title)
+  const [quizzes, setQuizzes] = useState<LectureQuizItem[]>([])
+  const [question, setQuestion] = useState('')
+  const [optA, setOptA] = useState('')
+  const [optB, setOptB] = useState('')
+  const [optC, setOptC] = useState('')
+  const [optD, setOptD] = useState('')
+  const [correctId, setCorrectId] = useState<'a' | 'b' | 'c' | 'd'>('a')
+  const [explanation, setExplanation] = useState('')
+  const [chapterIndex, setChapterIndex] = useState(0)
+  const [statusMsg, setStatusMsg] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    let ignore = false
+    void fetchLectureQuizzes(lectureId).then(items => {
+      if (!ignore) setQuizzes(items)
+    }).catch(() => null)
+    return () => { ignore = true }
+  }, [lectureId])
+
+  async function handleAddQuiz(event: React.FormEvent) {
+    event.preventDefault()
+    setStatusMsg('')
+    const options = [
+      { id: 'a', text: optA.trim() },
+      { id: 'b', text: optB.trim() },
+      { id: 'c', text: optC.trim() },
+      { id: 'd', text: optD.trim() },
+    ].filter(o => o.text.length > 0)
+
+    if (options.length < 2) {
+      setStatusMsg('Enter at least 2 answer options.')
+      return
+    }
+    if (!options.some(o => o.id === correctId)) {
+      setStatusMsg('Choose a correct option that is not blank.')
+      return
+    }
+
+    setSaving(true)
+    try {
+      const created = await createLectureQuiz(lectureId, {
+        chapter_index: chapterIndex,
+        question: question.trim(),
+        options,
+        correct_option_id: correctId,
+        explanation: explanation.trim(),
+      })
+      if (created) {
+        setQuizzes(prev => [...prev, created])
+        setQuestion('')
+        setOptA('')
+        setOptB('')
+        setOptC('')
+        setOptD('')
+        setExplanation('')
+        setCorrectId('a')
+        setStatusMsg('Quiz question saved for this lecture.')
+      } else {
+        setStatusMsg('Unable to save quiz question right now.')
+      }
+    } catch {
+      setStatusMsg('Sign in as Teacher or Admin to add quizzes.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleDelete(quizId: string) {
+    try {
+      const res = await deleteLectureQuiz(lectureId, quizId)
+      if (res) {
+        setQuizzes(prev => prev.filter(q => q.id !== quizId))
+      }
+    } catch {
+      setStatusMsg('Unable to delete quiz question.')
+    }
+  }
+
+  return (
+    <details className={`${panel} group mb-5 px-4 sm:px-5`}>
+      <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-2 rounded-xl text-sm font-semibold [&::-webkit-details-marker]:hidden">
+        <span>Manage Lecture Quizzes ({quizzes.length})</span>
+        <ChevronDown size={17} className="group-open:rotate-180" />
+      </summary>
+      <div className="space-y-4 border-t border-line py-4">
+        {quizzes.length === 0 ? (
+          <p className="text-sm text-muted">No checkpoint quizzes authored for this lecture yet.</p>
+        ) : (
+          <div className="space-y-2">
+            {quizzes.map(q => (
+              <div key={q.id} className="flex items-start justify-between gap-3 rounded-xl border border-line bg-[#f7f8f6] p-3 text-sm">
+                <div className="min-w-0">
+                  <p className="font-semibold text-ink">{q.question}</p>
+                  <p className="mt-1 text-xs text-muted">
+                    Ch. {(q.chapter_index ?? 0) + 1} · {q.options.length} options
+                    {q.correct_option_id ? ` · Answer: ${q.correct_option_id.toUpperCase()}` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Delete quiz question"
+                  className={soft}
+                  onClick={() => { void handleDelete(q.id) }}
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <form onSubmit={e => { void handleAddQuiz(e) }} className="space-y-3 border-t border-line pt-4">
+          <p className={`${mono} text-sage`}>Add checkpoint question</p>
+          <input
+            type="text"
+            required
+            minLength={5}
+            value={question}
+            onChange={e => setQuestion(e.target.value)}
+            placeholder="Quiz question for this lecture"
+            className="min-h-10 w-full rounded-xl border border-line bg-white px-3 text-sm text-ink"
+          />
+          <div className="grid gap-2 sm:grid-cols-2">
+            <input type="text" required value={optA} onChange={e => setOptA(e.target.value)} placeholder="Option A" className="min-h-10 rounded-xl border border-line bg-white px-3 text-sm text-ink" />
+            <input type="text" required value={optB} onChange={e => setOptB(e.target.value)} placeholder="Option B" className="min-h-10 rounded-xl border border-line bg-white px-3 text-sm text-ink" />
+            <input type="text" value={optC} onChange={e => setOptC(e.target.value)} placeholder="Option C (optional)" className="min-h-10 rounded-xl border border-line bg-white px-3 text-sm text-ink" />
+            <input type="text" value={optD} onChange={e => setOptD(e.target.value)} placeholder="Option D (optional)" className="min-h-10 rounded-xl border border-line bg-white px-3 text-sm text-ink" />
+          </div>
+          <div className="grid gap-2 sm:grid-cols-3">
+            <label className="text-xs font-medium text-ink">
+              Correct option
+              <select
+                value={correctId}
+                onChange={e => setCorrectId(e.target.value as 'a' | 'b' | 'c' | 'd')}
+                className="mt-1 min-h-10 w-full rounded-xl border border-line bg-white px-3 text-sm text-ink"
+              >
+                <option value="a">A</option>
+                <option value="b">B</option>
+                <option value="c">C</option>
+                <option value="d">D</option>
+              </select>
+            </label>
+            <label className="text-xs font-medium text-ink">
+              Chapter number
+              <select
+                value={chapterIndex}
+                onChange={e => setChapterIndex(Number(e.target.value))}
+                className="mt-1 min-h-10 w-full rounded-xl border border-line bg-white px-3 text-sm text-ink"
+              >
+                {effectiveChapters.map((title, idx) => (
+                  <option key={`${idx}-${title}`} value={idx}>Ch. {idx + 1} · {title}</option>
+                ))}
+              </select>
+            </label>
+            <label className="text-xs font-medium text-ink">
+              Explanation
+              <input
+                type="text"
+                value={explanation}
+                onChange={e => setExplanation(e.target.value)}
+                placeholder="Shown after checking answer"
+                className="mt-1 min-h-10 w-full rounded-xl border border-line bg-white px-3 text-sm text-ink"
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="submit" disabled={saving} className={dark}>
+              <Plus size={15} /> {saving ? 'Saving…' : 'Add Quiz Question'}
+            </button>
+            {statusMsg && <span role="status" className="text-xs font-medium text-sage">{statusMsg}</span>}
+          </div>
+        </form>
+      </div>
+    </details>
+  )
 }

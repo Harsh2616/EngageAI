@@ -68,7 +68,7 @@ export default function LiveLab() {
             : null
       void ingestWindow({
         student_id: getActiveStudentId(),
-        lecture_id: 'lec-cs204-12',
+        lecture_id: 'lec-ai-01',
         chapter_index: 2,
         mode: 'Live Class',
         visual_score: visualVal,

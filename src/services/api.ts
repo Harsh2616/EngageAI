@@ -186,6 +186,7 @@ export interface RegisterRequest {
   user_name: string
   role: RoleType
   student_id?: string
+  invite_code?: string
   compass_playback_checks?: boolean
   anonymous_class_map?: boolean
   optional_camera_cues?: boolean
@@ -601,7 +602,7 @@ export async function ingestWindow(
 
 export async function fetchEngagement(
   studentId = getActiveStudentId(),
-  lectureId = 'lec-cs204-12',
+  lectureId = 'lec-ai-01',
 ): Promise<EngagementOverviewResponse | null> {
   return safeRequest<EngagementOverviewResponse | null>(
     `/api/engagement/${encodeURIComponent(studentId)}?lecture_id=${encodeURIComponent(lectureId)}`,
@@ -714,7 +715,7 @@ export async function submitPeerHint(
 }
 
 export async function fetchClassDashboard(
-  lectureId = 'lec-cs204-12',
+  lectureId = 'lec-ai-01',
 ): Promise<ClassDashboardResponse | null> {
   return safeRequest<ClassDashboardResponse | null>(
     `/api/dashboard/class/${encodeURIComponent(lectureId)}`,
@@ -736,7 +737,7 @@ export async function broadcastPoll(payload: {
   )
 }
 
-export async function fetchActivePoll(lectureId = 'lec-cs204-12'): Promise<PollOut | null> {
+export async function fetchActivePoll(lectureId = 'lec-ai-01'): Promise<PollOut | null> {
   return safeRequest<PollOut | null>(
     `/api/polls/active?lecture_id=${encodeURIComponent(lectureId)}`,
     { method: 'GET' },
@@ -858,4 +859,191 @@ export function subscribeToLectureStream(
     closed = true
     source.close()
   }
+}
+
+export interface BenchmarkDatasetInfo {
+  name: string
+  institution: string
+  samples: number
+  subjects?: number
+  target_labels: string[]
+  engagement_scale?: string
+  modality: string
+  preprocessing: string
+  notes: string
+}
+
+export interface BenchmarkSummaryResponse {
+  is_synthetic?: boolean
+  data_source?: string
+  disclaimer?: string
+  datasets: BenchmarkDatasetInfo[]
+  ethical_limitations: string[]
+}
+
+export interface ModelEvaluationResponse {
+  algorithm: string
+  is_synthetic?: boolean
+  data_source?: string
+  disclaimer?: string
+  train_samples: number
+  test_samples: number
+  accuracy: number
+  macro_f1: number
+  confusion_matrix: number[][]
+  labels: string[]
+  feature_importances: Record<string, number>
+}
+
+export interface LectureQuizOption {
+  id: string
+  text: string
+}
+
+export interface LectureQuizItem {
+  id: string
+  lecture_id?: string
+  chapter_index?: number
+  question: string
+  options: LectureQuizOption[]
+  correct_option_id?: string | null
+  explanation?: string | null
+  lecture_time_s: number
+}
+
+export interface QuizSubmitResponse {
+  status: string
+  quiz_id: string
+  lecture_id: string
+  is_correct: boolean
+  correct_option_id: string
+  explanation: string
+}
+
+export async function fetchBenchmarkSummary(): Promise<BenchmarkSummaryResponse | null> {
+  return safeRequest<BenchmarkSummaryResponse | null>(
+    '/api/evaluation/benchmark_summary',
+    { method: 'GET' },
+    null,
+  )
+}
+
+export async function runModelEvaluation(
+  algorithm: 'random_forest' | 'logistic_regression' = 'random_forest',
+): Promise<ModelEvaluationResponse | null> {
+  return safeRequest<ModelEvaluationResponse | null>(
+    `/api/evaluation/run_model_evaluation?algorithm=${encodeURIComponent(algorithm)}`,
+    { method: 'POST' },
+    null,
+  )
+}
+
+export async function fetchLectureQuizzes(lectureId: string): Promise<LectureQuizItem[]> {
+  return safeRequest<LectureQuizItem[]>(
+    `/api/interactions/quizzes/${encodeURIComponent(lectureId)}`,
+    { method: 'GET' },
+    [],
+  )
+}
+
+export async function createLectureQuiz(
+  lectureId: string,
+  payload: {
+    chapter_index?: number
+    question: string
+    options: LectureQuizOption[]
+    correct_option_id: string
+    explanation?: string
+    lecture_time_s?: number
+  },
+): Promise<LectureQuizItem | null> {
+  return safeRequest<LectureQuizItem | null>(
+    `/api/interactions/quizzes/${encodeURIComponent(lectureId)}`,
+    { method: 'POST', body: JSON.stringify(payload) },
+    null,
+  )
+}
+
+export async function deleteLectureQuiz(
+  lectureId: string,
+  quizId: string,
+): Promise<{ status: string } | null> {
+  return safeRequest<{ status: string } | null>(
+    `/api/interactions/quizzes/${encodeURIComponent(lectureId)}/${encodeURIComponent(quizId)}`,
+    { method: 'DELETE' },
+    null,
+  )
+}
+
+export async function submitLectureQuiz(payload: {
+  student_id: string
+  lecture_id: string
+  quiz_id: string
+  selected_option_id: string
+  response_time_s?: number
+}): Promise<QuizSubmitResponse | null> {
+  return safeRequest<QuizSubmitResponse | null>(
+    '/api/interactions/submit_quiz',
+    { method: 'POST', body: JSON.stringify(payload) },
+    null,
+  )
+}
+
+export interface StudentActivityAlert {
+  group_label: string
+  topic: string
+  group_size: number
+  copy_paste: number
+  zoom_shortcut: number
+  video_skip: number
+  tab_switch: number
+  gaze_away: number
+  risk_score: number
+  risk_level: 'Low' | 'Moderate' | 'High'
+}
+
+export interface TeacherInsightsResponse {
+  lecture_id: string
+  privacy_threshold: number
+  distinct_students: number
+  cohort_visible: boolean
+  privacy_notice: string
+  student_alerts: StudentActivityAlert[]
+  total_integrity_flags: number | null
+  total_video_skips: number | null
+  total_gaze_away: number | null
+  total_tab_switches: number | null
+}
+
+export async function logStudentActivity(payload: {
+  student_id: string
+  lecture_id: string
+  event_type: 'copy_paste' | 'zoom_shortcut' | 'video_skip' | 'tab_switch' | 'gaze_away'
+  detail?: string
+  topic?: string
+}): Promise<void> {
+  await safeRequest(
+    '/api/interactions/activity',
+    { method: 'POST', body: JSON.stringify(payload) },
+    null,
+  )
+}
+
+export async function fetchTeacherInsights(lectureId: string): Promise<TeacherInsightsResponse | null> {
+  return safeRequest<TeacherInsightsResponse | null>(
+    `/api/interactions/teacher-insights/${encodeURIComponent(lectureId)}`,
+    { method: 'GET' },
+    null,
+  )
+}
+
+export async function queryTeacherAssistant(
+  lectureId: string,
+  question: string,
+): Promise<{ answer: string } | null> {
+  return safeRequest<{ answer: string } | null>(
+    '/api/interactions/assistant',
+    { method: 'POST', body: JSON.stringify({ lecture_id: lectureId, question }) },
+    null,
+  )
 }

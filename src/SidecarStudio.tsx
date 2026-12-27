@@ -49,7 +49,7 @@ function scoreTeachBackText(text: string): number {
 }
 
 export default function SidecarStudio() {
-  const { lectureId = 'lec-cs204-12' } = useParams<{ lectureId: string }>()
+  const { lectureId = 'lec-ai-01' } = useParams<{ lectureId: string }>()
   const navigate = useNavigate()
 
   const [lecture, setLecture] = useState<LectureOut | null>(null)
@@ -298,16 +298,10 @@ export default function SidecarStudio() {
     }
   }
 
-  const question = activePoll?.question ?? (
-    lectureId === 'lec-cs204-12'
-      ? 'You know the marble is green. Which group goes in the denominator?'
-      : `Quick check on "${currentConcept}": Which step comes first when isolating the active rule?`
-  )
+  const question = activePoll?.question ?? `Quick check on "${currentConcept}": What is the key concept here?`
   const options = activePoll?.options?.length
     ? activePoll.options
-    : lectureId === 'lec-cs204-12'
-      ? ['Only the green marbles', 'All the marbles in the bag']
-      : ['Restrict to the active condition/base case first', 'Apply the formula across all unfiltered inputs']
+    : ['Review the active condition first', 'Apply the formula across all inputs']
 
   const sidecarBody = (
     <div className="mx-auto w-full max-w-[420px] space-y-3.5">

@@ -15,6 +15,7 @@ import AdminStudio from './AdminStudio'
 import LoginStudio, { defaultConsentPrefs, type ConsentPrefs } from './LoginStudio'
 import JoinPage from './JoinPage'
 import SidecarStudio from './SidecarStudio'
+import { OnboardingTour } from './components/OnboardingTour'
 import { defaultRouteForRole, useAuth } from './context/AuthContext'
 import { defaults, roles, type Preferences, type Role } from './studio-ui'
 import {
@@ -47,11 +48,13 @@ const signals = [
   { label: 'Not Enough Evidence', effort: null, understanding: null, color: '#d3d9d5', ink: '#505852', message: 'There’s too little here to draw a conclusion.' },
 ] as const
 const courses = [
-  { name: 'CS-204 Linear Algebra', done: 14, total: 18, pct: 78, lectureId: 'lec-cs204-12' },
-  { name: 'CS-301 Algorithms', done: 11, total: 16, pct: 69, lectureId: 'lec-cs301-04' },
-  { name: 'MA-108 Probability', done: 12, total: 14, pct: 86, lectureId: 'lec-ma108-09' },
+  { name: 'AI-101 Artificial Intelligence', done: 0, total: 5, pct: 0, lectureId: 'lec-ai-01' },
+  { name: 'ML-201 Machine Learning',        done: 0, total: 5, pct: 0, lectureId: 'lec-ml-01' },
+  { name: 'DL-301 Deep Learning',           done: 0, total: 5, pct: 0, lectureId: 'lec-dl-01' },
+  { name: 'CV-401 Computer Vision',         done: 0, total: 5, pct: 0, lectureId: 'lec-cv-01' },
+  { name: 'NLP-501 NLP',                    done: 0, total: 5, pct: 0, lectureId: 'lec-nlp-01' },
 ] as const
-const courseFallbackLectureIds = ['lec-cs204-12', 'lec-cs301-04', 'lec-ma108-09'] as const
+const courseFallbackLectureIds = ['lec-ai-01', 'lec-ml-01', 'lec-dl-01', 'lec-cv-01', 'lec-nlp-01'] as const
 
 const researchMetrics = [
   { label: 'Highly Engaged', score: '0.84', risk: '11% · Low', hint: 'Steady playback & checks', bg: '#386756', text: '#ffffff' },
@@ -129,6 +132,7 @@ function Header({ low, setLow, navigateTo }: {
   }
 
   return <header className="mx-auto max-w-[1376px] px-4 pt-5 sm:px-8 lg:pt-7">
+    {user && <OnboardingTour role={user.role.toLowerCase() as 'student' | 'teacher' | 'admin'} />}
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-[26px] border border-line bg-white px-3 py-2 shadow-[0_4px_18px_#191c1e06] sm:px-5 xl:rounded-full">
       <button type="button" className="inline-flex min-h-11 items-center gap-2.5 rounded-xl pr-2 text-[19px] font-bold tracking-[-0.055em]" onClick={() => navigateTo('/')}><BrandMark />EngageAI</button>
       <nav aria-label="Main navigation" className="order-last flex w-full flex-wrap items-center gap-0.5 border-t border-line pt-1 xl:order-none xl:w-auto xl:border-0 xl:pt-0">
@@ -177,7 +181,7 @@ function Header({ low, setLow, navigateTo }: {
 
 function DemoRoleSwitcherBanner({ navigateTo }: { navigateTo: (path: string) => void }) {
   const { user, demoEnabled, demoBannerError, switchingRole, switchDemoRole } = useAuth()
-  if (!demoEnabled) return null
+  if (!demoEnabled || !user?.isDemo) return null
 
   return (
     <div className="mx-auto mt-3 max-w-[1376px] px-4 sm:px-8">
@@ -709,7 +713,7 @@ function ClassroomRoute({ broadcast, preferences, retainedTime, saveTime, retain
       lost={onLost}
       openLiveLab={openLab}
       openSidecar={openSidecar}
-      lectureId={lectureId ?? 'lec-cs204-12'}
+      lectureId={lectureId ?? 'lec-ai-01'}
       researchMode={researchMode}
     />
   )
@@ -734,7 +738,7 @@ export default function App() {
   const [broadcast, setBroadcast] = useState(0)
   const [modal, setModal] = useState<Modal | null>(null)
   const [course, setCourse] = useState(0)
-  const [activeLectureId, setActiveLectureId] = useState('lec-cs204-12')
+  const [activeLectureId, setActiveLectureId] = useState('lec-ai-01')
   const [shared, setShared] = useState(false)
   const [research, setResearch] = useState(false)
   const [consentPrefs, setConsentPrefs] = useState<ConsentPrefs>(defaultConsentPrefs)
@@ -748,7 +752,7 @@ export default function App() {
     setCorrections({})
     setShared(false)
     setCourse(0)
-    setActiveLectureId('lec-cs204-12')
+    setActiveLectureId('lec-ai-01')
     setDeleted(false)
     setActive(true)
     setModal(null)
@@ -821,7 +825,7 @@ export default function App() {
     setPreview(0)
     setLow(false)
     setCourse(0)
-    setActiveLectureId('lec-cs204-12')
+    setActiveLectureId('lec-ai-01')
     setResearch(false)
     setConsentPrefs(defaultConsentPrefs)
     signOut()
